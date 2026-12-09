@@ -65,7 +65,7 @@ for (const k of KEYS) { const A = STY[k]; A.map = new Map(A.chars.map((c, i) => 
 const PAT = ['sym', 'cjk', 'kana', 'ench', 'hiero', 'braille', 'asc', 'hangul', 'emoji', 'rune', 'cune', 'ench', 'kana', 'cjk', 'braille', 'sym', 'hangul', 'hiero', 'asc', 'cune', 'rune', 'emoji'];
 function encodeAs(bytes, st, pre = [1]) { let x = toBig(cat(pre, bytes)), i = 0; const out = []; while (x > 0n) { const A = STY[st === 'mix' ? PAT[i % PAT.length] : st]; out.push(A.chars[Number(x % A.N)]); x /= A.N; i++; } return out.reverse().join(''); }
 // Object kinds: marker 1 = message, marker 2 + type byte = key, link code, backup, invite or accept
-const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept', 'sync', 'keyshare'];
+const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept', 'sync', 'keyshare', 'gjoin', 'gkey'];
 function decodeAny(s) {
   const cs = [...s.normalize('NFC').replace(/[\s︎️​-‍⁠]/g, '')];
   if (!cs.length) throw new Error('Nothing to decode.');
@@ -118,6 +118,14 @@ function parseWire(text) {
     return { type: 'accept', n: toBig(b.slice(2, 2 + kn)), enc: b.slice(2 + kn), st: d.st };
   }
   if (d.kind === 'sync' || d.kind === 'keyshare') return { type: d.kind, bytes: d.bytes, st: d.st };
+  if (d.kind === 'gjoin') { const n = toBig(d.bytes); return bitlen(n) >= 1000 ? { type: 'gjoin', n, st: d.st } : null; }
+  if (d.kind === 'gkey') {
+    const b = d.bytes, entries = []; let i = 0;
+    try {
+      while (i < b.length) { const il = b[i++], id = new TextDecoder().decode(b.slice(i, i + il)); i += il; const el = (b[i] << 8) | b[i + 1]; i += 2; entries.push({ id, enc: b.slice(i, i + el) }); i += el; }
+    } catch { return null; }
+    return i === b.length ? { type: 'gkey', entries, st: d.st } : null;
+  }
   return { type: d.kind, st: d.st };
 }
 
@@ -166,5 +174,17 @@ async function keyshareOpen(bytes, pass) {
   return keysFromBytes(pt);
 }
 
-g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P };
+// ---- groups: a join message carries your public key; a key message carries the group secret
+// locked separately for each member with their own public key ----
+const gjoinText = (me, st) => INVITE_LINE + ' ' + encodeAs(toBytes(me.n, me.k), st, [2, 8]);
+function gkeyTexts(members, secret, st, perMsg = 20) {
+  const out = [];
+  for (let i = 0; i < members.length; i += perMsg) {
+    const parts = members.slice(i, i + perMsg).map(({ id, n }) => { const ib = new TextEncoder().encode(String(id)), e = rsaEnc(secret, n); return cat([ib.length], ib, [e.length >> 8, e.length & 255], e); });
+    out.push(INVITE_LINE + ' ' + encodeAs(cat(...parts), st, [2, 9]));
+  }
+  return out;
+}
+
+g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P, gjoinText, gkeyTexts };
 })(typeof window !== 'undefined' ? window : globalThis);

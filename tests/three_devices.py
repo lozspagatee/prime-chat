@@ -1,5 +1,5 @@
 # Simulates Alice (PC + phone) and Bob on a fake Telegram server: invite, device sync,
-# passphrase key transfer, key rotation, expiry and forget-on-close. Needs: pip install playwright; Chrome.
+# passphrase key transfer, key rotation, expiry, forget-on-close, Get keys. Needs: pip install playwright; Chrome.
 import http.server,threading,functools,json,time,sys
 from playwright.sync_api import sync_playwright
 import os; ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -118,6 +118,13 @@ with sync_playwright() as p:
     r=A2b.wait_for_selector('#vKeys:not([hidden])',timeout=20000);log('6. phone in forget mode asks for keys again:',bool(r))
     A2b.fill('#keysPass','correct horse battery');A2b.click('#keysForm button.pri');A2b.wait_for_selector('#vApp:not([hidden])',timeout=20000);A2b.click('.item');A2b.wait_for_timeout(1000)
     log('   phone reads newest:','still talking after expiry' in A2b.inner_text('#log'))
+    # 7. device that made its own keys, then uses Get keys
+    A3=open_dev('A3','alice');A3.wait_for_selector('#vKeys:not([hidden])',timeout=20000);A3.click('#keysNew');A3.wait_for_selector('#vApp:not([hidden])',timeout=60000)
+    A3.click('.item');A3.wait_for_timeout(800);log('7. A3 with its own keys reads newest:','still talking after expiry' in A3.inner_text('#log'))
+    A3.click('#openSettings');A3.fill('#getPass','wrong one');A3.click('#getKeys');A3.wait_for_timeout(2500);log('   wrong pass:',A3.inner_text('#getMsg'))
+    A3.fill('#getPass','correct horse battery');A3.click('#getKeys');A3.wait_for_timeout(3500);log('   get keys:',A3.inner_text('#getMsg'));A3.click('#closeSettings')
+    A3.click('.item');A3.wait_for_timeout(800);log('   A3 reads newest now:','still talking after expiry' in A3.inner_text('#log'))
+    log('   invite as stored in Telegram:',[m['text'][:14] for m in store[('bob','100')] if m['text'].startswith('🔐')][:1])
     A1.screenshot(path='/tmp/s3_alice.png');B.screenshot(path='/tmp/s3_bob.png')
     log('errors:',[e for e in errs if '404' not in e][:8])
     b.close()

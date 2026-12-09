@@ -62,6 +62,21 @@ There is also a Windows app with a tray icon, background receiving and notificat
 3. Both sides now share a secret (its fingerprint shows in the chat header, so you can
    compare it on a call if you like). Just type: everything is encrypted automatically.
 
+## Group chats
+
+1. Open a Telegram group and press **Start encrypted group**. This posts a 🔐 message with your public key.
+2. Everyone else with Prime Chat sees **Join**. Pressing it posts their public key, and a member's app
+   sends them the group secret automatically, locked with their own key (the person who holds the
+   key answers at once; if they are offline, any member's app does it after 2 minutes).
+3. When someone leaves the Telegram group, the apps notice within a few minutes and send a new group
+   key to everyone still in it, so the person who left can't read anything after that.
+4. The key-lifetime setting works for groups too. **New group key** in the header replaces the key by hand.
+
+Use it in groups where everyone has agreed to use Prime Chat: members without it only see 🔐 gibberish.
+Group keys are handed out locked with each member's long-term key, so groups have weaker forward
+secrecy than one-to-one chats (someone who later stole a member's key could open old group keys
+still in the history). Best for small groups, up to around 30 people.
+
 ## Several devices (PC and phone)
 
 1. On the device that already works, open **Settings → Add another device of yours**, choose a
@@ -123,7 +138,7 @@ Both sides hold the same secret, so you can read your own sent messages from his
   long-winded styles (enchanting table, runes) may not fit; Chinese or Korean pack the most.
 - **Fonts.** Hieroglyphs, cuneiform and runes can show as boxes on older phones. They still
   decrypt fine.
-- **Only one-to-one chats** with people are listed. Groups and bots are left out.
+- **Chats listed:** one-to-one chats with people, and groups. Channels and bots are left out.
 
 ## Files
 
@@ -135,5 +150,6 @@ vendor/telegram.bundle.js  GramJS 2.26.22 (MIT licence) bundled for the browser
 tools/                   how the GramJS bundle was built (npm install && npm run build)
 tests/protocol.test.mjs  node tests/protocol.test.mjs runs the handshake in every style
 tests/three_devices.py   python tests/three_devices.py: two people, three devices, rotation and expiry
+tests/group_chat.py      python tests/group_chat.py: group start, join, handout, member leaving
 desktop/                 Windows app (Electron) with tray icon; see desktop/README.md
 ```

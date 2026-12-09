@@ -38,7 +38,8 @@ const lifeName = v => { const f = LIFE.find(l => l[0] === v); return f ? f[1].re
 async function copy(text, id) { try { await navigator.clipboard.writeText(text); say(id, 'Copied.', 'ok'); } catch { say(id, 'Copy was blocked. Select the text and copy it by hand.', 'bad'); } }
 
 // ---------- Telegram transport (replaceable for tests via window.PC_TRANSPORT) ----------
-const norm = m => ({ id: m.id, out: !!m.out, text: m.message || '', media: !!m.media && !m.message, date: m.date });
+const uname = u => u ? ([u.firstName, u.lastName].filter(Boolean).join(' ') || u.title || u.username || '') : '';
+const norm = m => ({ id: m.id, out: !!m.out, text: m.message || '', media: !!m.media && !m.message, date: m.date, from: m.senderId != null ? String(m.senderId) : null, fromName: uname(m.sender) });
 const RealTG = {
   async connect(cfg, session, ask) {
     const { TelegramClient, StringSession } = window.GramJS;
@@ -50,10 +51,12 @@ const RealTG = {
   async whoami() { const u = await this.c.getMe(); return { id: String(u.id), name: [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || 'you' }; },
   async dialogs() {
     const ds = await this.c.getDialogs({ limit: 200 });
-    return ds.filter(d => d.isUser && d.entity && !d.entity.bot && !d.entity.self && !d.entity.deleted).map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity }));
+    return ds.filter(d => d.entity && ((d.isUser && !d.entity.bot && !d.entity.self && !d.entity.deleted) || d.isGroup))
+      .map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity, group: !!d.isGroup }));
   },
   async history(d) { return (await this.c.getMessages(d.entity, { limit: 100 })).reverse().map(norm); },
   async send(d, text) { return norm(await this.c.sendMessage(d.entity, { message: text, parseMode: false, linkPreview: false })); },
+  async participants(d) { return (await this.c.getParticipants(d.entity, { limit: 500 })).map(u => String(u.id)); },
   async selfHistory() { return (await this.c.getMessages('me', { limit: 200 })).reverse().map(norm); },
   async selfSend(text) { return norm(await this.c.sendMessage('me', { message: text, parseMode: false, linkPreview: false })); },
   async selfDelete(ids) { await this.c.deleteMessages('me', ids, { revoke: true }); },
@@ -70,15 +73,18 @@ async function loadChats() {
   for (const [cid, c] of Object.entries(raw)) {
     const links = [];
     for (const l of c.links || []) links.push(await P.makeLink(P.unb64(l.s), { t: l.t, rsa: !!l.rsa, syncId: l.syncId || null }));
-    S.chats[cid] = { links, theirN: c.theirN ? BigInt(c.theirN) : null, invitedAt: c.invitedAt || 0, pending: c.pending ? { n: BigInt(c.pending.n), date: c.pending.date } : null, life: c.life || 0, rots: c.rots || [], done: c.done || [] };
+    S.chats[cid] = { links, theirN: c.theirN ? BigInt(c.theirN) : null, invitedAt: c.invitedAt || 0, pending: c.pending ? { n: BigInt(c.pending.n), date: c.pending.date } : null, life: c.life || 0, rots: c.rots || [], done: c.done || [], members: c.members || {}, keyOwner: c.keyOwner || null, keyed: c.keyed || {}, wait: c.wait || {}, joinedAt: c.joinedAt || 0, offer: c.offer || null };
   }
 }
 function saveChats() {
   const o = {};
-  for (const [cid, c] of Object.entries(S.chats)) o[cid] = { links: c.links.map(l => ({ s: P.b64(l.s), t: l.t, rsa: l.rsa, syncId: l.syncId })), theirN: c.theirN ? c.theirN.toString() : null, invitedAt: c.invitedAt, pending: c.pending ? { n: c.pending.n.toString(), date: c.pending.date } : null, life: c.life, rots: c.rots, done: c.done.slice(-300) };
+  for (const [cid, c] of Object.entries(S.chats)) o[cid] = { links: c.links.map(l => ({ s: P.b64(l.s), t: l.t, rsa: l.rsa, syncId: l.syncId })), theirN: c.theirN ? c.theirN.toString() : null, invitedAt: c.invitedAt, pending: c.pending ? { n: c.pending.n.toString(), date: c.pending.date } : null, life: c.life, rots: c.rots, done: c.done.slice(-300), members: c.members, keyOwner: c.keyOwner, keyed: c.keyed, wait: c.wait, joinedAt: c.joinedAt, offer: c.offer };
   store.set('pc.chats', JSON.stringify(o));
 }
-const chat = cid => S.chats[cid] || (S.chats[cid] = { links: [], theirN: null, invitedAt: 0, pending: null, life: 0, rots: [], done: [] });
+const chat = cid => S.chats[cid] || (S.chats[cid] = { links: [], theirN: null, invitedAt: 0, pending: null, life: 0, rots: [], done: [], members: {}, keyOwner: null, keyed: {}, wait: {}, joinedAt: 0, offer: null });
+const isGroup = cid => !!(dlg(cid) || {}).group;
+S.names = {};
+const who = id => id === S.myId ? 'You' : (S.names[id] || ((S.dialogs.find(d => d.id === id) || {}).title) || 'A member');
 const allLinks = cid => [...chat(cid).links, ...Object.entries(S.chats).filter(([k]) => k !== cid).flatMap(([, c]) => c.links)];
 const activeLink = cid => { const l = chat(cid).links; return l.length ? l.reduce((a, b) => (b.t >= a.t ? b : a)) : null; };
 const dlg = cid => S.dialogs.find(d => d.id === cid);
@@ -120,6 +126,7 @@ async function maybeRotate(cid, userAction) {
   const due = L.rsa || now() - L.t > c.life * 1000;
   const cooldown = Math.min(c.life, 86400) * 1000;
   if (!due || c.rots.some(r => now() - r.t < cooldown)) return;
+  if (isGroup(cid)) { c.rots.push({ id: 'g', a: '', t: now() }); c.rots = c.rots.slice(-5); saveChats(); return rotateGroup(cid); }
   const { a, A } = P.dhStart(), id = P.b64(P.rnd(6));
   c.rots.push({ id, a: a.toString(16), t: now() }); c.rots = c.rots.filter(r => now() - r.t < 2 * 86400e3).slice(-5); saveChats();
   try { await sendCtrl(cid, { t: 'rk1', id, A: A.toString(16) }, L); } catch (e) { console.warn('rotation not sent', e); }
@@ -138,9 +145,26 @@ function expire(cid) {
   return gone;
 }
 const EXPIRED = '🔒 Key expired or not on this device';
+const lastCheck = {};
+async function groupDuties(cid) {
+  const c = chat(cid); if (!activeLink(cid)) return;
+  // hand the key to members who joined, if the key holder hasn't within 2 minutes
+  const late = Object.entries(c.wait).filter(([id, t]) => !(c.keyed[id] >= t) && (c.keyOwner === S.myId || now() - t * 1000 > 2 * MIN)).map(([id]) => id);
+  if (late.length) await handOut(cid, late);
+  // someone left the Telegram group: new key for everyone still there
+  if (TG.participants && now() - (lastCheck[cid] || 0) > 4 * MIN) {
+    lastCheck[cid] = now();
+    try {
+      const here = new Set(await TG.participants(dlg(cid)));
+      const gone = Object.keys(c.members).filter(id => id !== S.myId && !here.has(id));
+      if (gone.length) { for (const id of gone) { delete c.members[id]; delete c.wait[id]; } saveChats(); await rotateGroup(cid, gone); }
+    } catch (e) { console.warn('member check failed', e); }
+  }
+}
 async function tick() {
   for (const cid of Object.keys(S.chats)) {
     if (!dlg(cid)) continue;
+    if (isGroup(cid)) await groupDuties(cid).catch(console.warn);
     const gone = expire(cid); await maybeRotate(cid);
     if (gone.length && S.open === cid) { renderHead(); renderLog(); }
   }
@@ -148,7 +172,8 @@ async function tick() {
 
 // ---------- turning a Telegram message into a chat item ----------
 async function process(cid, m, live) {
-  const base = { id: m.id, out: m.out, date: m.date };
+  if (m.from && m.fromName) S.names[m.from] = m.fromName;
+  const base = { id: m.id, out: m.out, date: m.date, who: m.out ? null : m.from };
   if (m.media) return { ...base, kind: 'plain', text: '(photo, sticker or file)' };
   const w = P.parseWire(m.text), c = chat(cid);
   if (!w) return { ...base, kind: 'plain', text: m.text };
@@ -168,6 +193,7 @@ async function process(cid, m, live) {
     return { ...base, kind: 'sys', text: nameOf(cid) + ' accepted. Encrypted chat started, secret ' + L.fp };
   }
   if (w.type === 'sync' || w.type === 'keyshare') return null;
+  if (w.type === 'gjoin' || w.type === 'gkey') return groupMsg(cid, m, w, base);
   if (w.type === 'msg') {
     const r = await P.unseal(w.bytes, allLinks(cid));
     if (!r) return { ...base, kind: 'fail', text: EXPIRED };
@@ -210,10 +236,67 @@ async function control(cid, m, o, viaLink) {
   return null;
 }
 
+// ---------- group chats ----------
+async function groupMsg(cid, m, w, base) {
+  const c = chat(cid), from = m.out ? S.myId : m.from;
+  if (w.type === 'gjoin') {
+    const first = !Object.keys(c.members).some(k => k !== from) && !c.links.some(l => l.t / 1000 < m.date - 5);
+    if (from) c.members[from] = w.n.toString(16);
+    if (m.out) { c.joinedAt = Math.max(c.joinedAt, m.date); c.offer = null; }
+    else {
+      if (!c.links.length && !c.joinedAt) c.offer = { from, date: m.date };
+      if (c.links.length && !(c.keyed[from] >= m.date)) { c.wait[from] = m.date; if (c.keyOwner === S.myId) handOut(cid, [from]).catch(console.warn); }
+    }
+    saveChats();
+    return { ...base, kind: 'sys', text: who(from) + (first ? ' started an encrypted group' : ' joined the encrypted group') };
+  }
+  // gkey: find our own entry and open it with our private key
+  for (const e of w.entries) { c.keyed[e.id] = Math.max(c.keyed[e.id] || 0, m.date); if (c.wait[e.id] && c.wait[e.id] <= m.date) delete c.wait[e.id]; }
+  const mine = w.entries.find(e => e.id === S.myId), names = w.entries.filter(e => e.id !== S.myId).map(e => who(e.id));
+  let text = names.length === 1 && !mine ? names[0] + ' got the group key' : '🔄 Group key updated';
+  if (mine) {
+    const s = S.me && P.rsaDec(mine.enc, S.me);
+    if (s) { const had = c.links.length; await addLink(cid, s, { t: m.date * 1000 }); c.keyOwner = from; c.offer = null; if (!had) text = 'You\'re in: the group is now encrypted for you'; }
+    else text = 'A group key arrived for other keys of yours. If you changed keys, press Join again.';
+  }
+  saveChats(); return { ...base, kind: 'sys', text };
+}
+const memberList = (cid, ids) => { const c = chat(cid); return (ids || Object.keys(c.members)).filter(id => c.members[id]).map(id => ({ id, n: BigInt('0x' + c.members[id]) })); };
+async function sendGroupKey(cid, secret, ids) {
+  for (const t of P.gkeyTexts(memberList(cid, ids), secret, 'cjk')) { const m = await sendRaw(cid, t); put(cid, await process(cid, { ...m, from: S.myId })); }
+}
+async function handOut(cid, ids) {
+  const L = activeLink(cid); if (!L) return;
+  await sendGroupKey(cid, L.s, ids);
+  if (S.open === cid) renderLog();
+}
+async function rotateGroup(cid, removed) {
+  const c = chat(cid), s = P.rnd(32);
+  if (S.me) c.members[S.myId] = S.me.n.toString(16);
+  await addLink(cid, s); c.keyOwner = S.myId; saveChats();
+  await sendGroupKey(cid, s);
+  if (removed && removed.length) put(cid, { id: -now(), out: true, date: Math.floor(now() / 1000), kind: 'sys', text: removed.map(who).join(', ') + ' left: new group key sent to everyone else' });
+  if (S.open === cid) { renderHead(); renderLog(); }
+}
+async function startGroup() {
+  const cid = S.open, c = chat(cid);
+  try {
+    c.members[S.myId] = S.me.n.toString(16);
+    await addLink(cid, P.rnd(32)); c.keyOwner = S.myId; saveChats();
+    const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId }));
+    renderAll();
+  } catch (e) { say('barMsg', e.message, 'bad'); }
+}
+async function joinGroup() {
+  const cid = S.open;
+  try { const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId })); renderAll(); }
+  catch (e) { say('barMsg', e.message, 'bad'); }
+}
+
 // ---------- rendering ----------
 function status(cid) {
   const c = S.chats[cid];
-  if (c && c.pending) return '<span class="chip inv">Invite</span>';
+  if (c && (c.pending || (c.offer && !c.links.length))) return '<span class="chip inv">Invite</span>';
   if (c && c.links.length) return '<span class="chip on">Encrypted</span>';
   if (c && c.invitedAt) return '<span class="chip">Invited</span>';
   return '';
@@ -230,9 +313,11 @@ function renderHead() {
   const cid = S.open; if (!cid) return;
   const L = activeLink(cid), c = chat(cid);
   const lifeSel = L ? `<select id="life" aria-label="Key lifetime">${LIFE.map(([v, n]) => `<option value="${v}"${v === c.life ? ' selected' : ''}>${n}</option>`).join('')}</select>` : '';
-  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${L ? 'Encrypted · secret <span class="mono">' + esc(L.fp) + '</span>' + (c.life ? ' · rotates ' + esc(lifeName(c.life)) : '') : 'Not encrypted yet'}</small></div>${lifeSel}${L ? '<button id="relink">New link</button>' : ''}`;
+  const G = isGroup(cid), nMem = Object.keys(c.members).length;
+  const sub = L ? (G ? 'Encrypted group · ' + nMem + ' with Prime Chat' : 'Encrypted') + ' · secret <span class="mono">' + esc(L.fp) + '</span>' + (c.life ? ' · rotates ' + esc(lifeName(c.life)) : '') : 'Not encrypted yet';
+  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${sub}</small></div>${lifeSel}${L ? `<button id="relink">${G ? 'New group key' : 'New link'}</button>` : ''}`;
   $('back').onclick = () => { $('vApp').classList.remove('chatopen'); S.open = null; renderList(); };
-  if ($('relink')) $('relink').onclick = () => invite(true);
+  if ($('relink')) $('relink').onclick = () => G ? rotateGroup(cid).catch(e => say('barMsg', e.message, 'bad')) : invite(true);
   if ($('life')) $('life').onchange = e => setLife(Number(e.target.value));
 }
 function renderLog() {
@@ -242,7 +327,8 @@ function renderLog() {
     if (it.kind === 'sys') return `<div class="sys">${esc(it.text)} · ${hhmm(it.date)}</div>`;
     const cls = (it.out ? 'out' : 'in') + (it.kind === 'plain' ? ' plain' : '') + (it.kind === 'fail' ? ' fail' : '');
     const meta = it.kind === 'text' ? '🔒 ' + hhmm(it.date) : it.kind === 'plain' ? 'not encrypted · ' + hhmm(it.date) : hhmm(it.date);
-    return `<div class="bub ${cls}">${esc(it.text)}<span class="meta">${meta}</span></div>`;
+    const name = isGroup(cid) && !it.out && it.who ? `<b class="who">${esc(who(it.who))}</b>` : '';
+    return `<div class="bub ${cls}">${name}${esc(it.text)}<span class="meta">${meta}</span></div>`;
   }).join('') : '<div class="empty">No messages yet.</div>';
   if (atBottom || el.dataset.cid !== cid) el.scrollTop = el.scrollHeight;
   el.dataset.cid = cid;
@@ -253,6 +339,16 @@ function renderBar() {
   if (c.pending) {
     bar.innerHTML = `<div class="banner"><span><b>${esc(nameOf(cid))}</b> wants to start an encrypted chat.</span><button id="accept">Accept</button></div><p class="msg" id="barMsg"></p>`;
     $('accept').onclick = accept; return;
+  }
+  if (!activeLink(cid) && isGroup(cid)) {
+    if (c.offer && !c.joinedAt) {
+      bar.innerHTML = `<div class="banner"><span><b>${esc(who(c.offer.from))}</b> started an encrypted group. Join to read and write.</span><button id="gjoin">Join</button></div><p class="msg" id="barMsg"></p>`;
+      $('gjoin').onclick = joinGroup; return;
+    }
+    bar.innerHTML = c.joinedAt
+      ? `<p class="hint" style="margin:0 0 8px">You asked to join. A member's Prime Chat sends you the group key automatically, usually within a few seconds, or within a couple of minutes if the person who started it is offline.</p><div class="row"><button id="gjoin">Ask again</button></div><p class="msg" id="barMsg"></p>`
+      : `<p class="hint" style="margin:0 0 8px">Starts end-to-end encryption in this Telegram group. Everyone who wants to read along needs Prime Chat and presses Join. Members without it will only see 🔐 gibberish, so use this in groups where everyone has agreed to use Prime Chat.</p><div class="row"><button class="pri" id="gstart">Start encrypted group</button></div><p class="msg" id="barMsg"></p>`;
+    if ($('gjoin')) $('gjoin').onclick = joinGroup; if ($('gstart')) $('gstart').onclick = startGroup; return;
   }
   if (!activeLink(cid)) {
     bar.innerHTML = c.invitedAt
@@ -347,7 +443,8 @@ const totalUnread = () => Object.values(S.unread).reduce((a, b) => a + (b || 0),
 function updateBadge() { if (DESK) DESK.unread(totalUnread()); }
 function notify(cid, it) {
   if (!DESK || store.get('pc.notify') === 'off' || typeof Notification === 'undefined') return;
-  const body = it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text;
+  const pre = isGroup(cid) && it.who ? who(it.who) + ': ' : '';
+  const body = pre + (it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text);
   const n = new Notification(nameOf(cid), { body: body.slice(0, 200), silent: false });
   n.onclick = () => { DESK.show(); if (S.open !== cid) openChat(cid); };
 }
