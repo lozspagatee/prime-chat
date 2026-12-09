@@ -63,7 +63,18 @@ const STY = {
 const KEYS = Object.keys(STY).filter(k => k !== 'mix'), WHO = new Map();
 for (const k of KEYS) { const A = STY[k]; A.map = new Map(A.chars.map((c, i) => [c, i])); A.N = BigInt(A.chars.length); for (const c of A.chars) WHO.set(c, k); }
 const PAT = ['sym', 'cjk', 'kana', 'ench', 'hiero', 'braille', 'asc', 'hangul', 'emoji', 'rune', 'cune', 'ench', 'kana', 'cjk', 'braille', 'sym', 'hangul', 'hiero', 'asc', 'cune', 'rune', 'emoji'];
-function encodeAs(bytes, st, pre = [1]) { let x = toBig(cat(pre, bytes)), i = 0; const out = []; while (x > 0n) { const A = STY[st === 'mix' ? PAT[i % PAT.length] : st]; out.push(A.chars[Number(x % A.N)]); x /= A.N; i++; } return out.reverse().join(''); }
+// A style is one alphabet key ('cjk'), three keys (['kana','rune','emoji']) or 'mix' (all eleven).
+// Three alphabets take turns in a fixed order (their order in KEYS), so the reader can tell which three.
+const triple = st => KEYS.filter(k => st.includes(k));
+const patOf = st => (st === 'mix' ? PAT : Array.isArray(st) ? triple(st) : [st]);
+function encodeAs(bytes, st, pre = [1]) {
+  const pat = patOf(st); let x = toBig(cat(pre, bytes)), i = 0; const out = [];
+  while (x > 0n) { const A = STY[pat[i % pat.length]]; out.push(A.chars[Number(x % A.N)]); x /= A.N; i++; }
+  return out.reverse().join('');
+}
+// Random styles: a different single alphabet, or a different set of three, for each message.
+const pickRandom = n => { const ks = KEYS.slice(), out = []; while (out.length < n) { const r = rnd(1)[0] % ks.length; out.push(ks.splice(r, 1)[0]); } return n === 1 ? out[0] : out; };
+const styleName = st => st === 'mix' ? STY.mix.name : Array.isArray(st) ? triple(st).map(k => STY[k].name).join(' + ') : STY[st].name;
 // Object kinds: marker 1 = message, marker 2 + type byte = key, link code, backup, invite or accept
 const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept', 'sync', 'keyshare', 'gjoin', 'gkey'];
 function decodeAny(s) {
@@ -71,8 +82,11 @@ function decodeAny(s) {
   if (!cs.length) throw new Error('Nothing to decode.');
   const kinds = new Set(cs.map(c => WHO.get(c)));
   if (kinds.has(undefined)) throw new Error('Not a Prime Chat message.');
-  const st = kinds.size > 1 ? 'mix' : [...kinds][0], m = cs.length; let x = 0n;
-  cs.forEach((c, j) => { const A = STY[st === 'mix' ? PAT[(m - 1 - j) % PAT.length] : st], d = A.map.get(c); if (d === undefined) throw new Error('Changed in transit.'); x = x * A.N + BigInt(d); });
+  const m = cs.length;
+  let st = kinds.size === 1 ? [...kinds][0] : 'mix';
+  if (kinds.size === 3) { const t = triple([...kinds]); if (cs.every((c, j) => WHO.get(c) === t[(m - 1 - j) % 3])) st = t; }
+  const pat = patOf(st); let x = 0n;
+  cs.forEach((c, j) => { const A = STY[pat[(m - 1 - j) % pat.length]], d = A.map.get(c); if (d === undefined) throw new Error('Changed in transit.'); x = x * A.N + BigInt(d); });
   let h = x.toString(16); if (h.length % 2) h = '0' + h; const b = Uint8Array.from(h.match(/../g), v => parseInt(v, 16));
   if (b[0] === 1) return { kind: 'msg', bytes: b.slice(1), st };
   if (b[0] === 2 && b.length > 2 && KINDS[b[1]]) return { kind: KINDS[b[1]], bytes: b.slice(2), st };
@@ -201,5 +215,5 @@ async function decryptFile(blob, key) {
 }
 const fileName = () => [...rnd(6)].map(v => v.toString(16).padStart(2, '0')).join('');
 
-g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P, gjoinText, gkeyTexts, encryptFile, decryptFile, fileName };
+g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P, gjoinText, gkeyTexts, encryptFile, decryptFile, fileName, pickRandom, styleName };
 })(typeof window !== 'undefined' ? window : globalThis);

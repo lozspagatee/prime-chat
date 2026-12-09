@@ -62,6 +62,16 @@ There is also a Windows app with a tray icon, background receiving and notificat
 3. Both sides now share a secret (its fingerprint shows in the chat header, so you can
    compare it on a call if you like). Just type: everything is encrypted automatically.
 
+## Message styles
+
+Press **Style** next to the message box:
+
+- **Single alphabet:** one of the 11 alphabets, or **Random** for a different one on every message.
+- **Mix of 3:** three alphabets taking turns, or **Random** for a different combination of three on every message.
+- **Everything mixed:** all 11 alphabets in one message.
+
+Whoever receives the message doesn't need the same setting: their app works out the style by itself.
+
 ## Group chats
 
 1. Open a Telegram group and press **Start encrypted group**. This posts a 🔐 message with your public key.

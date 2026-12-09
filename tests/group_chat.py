@@ -1,5 +1,5 @@
 # Group chat test: Alice (PC + phone), Bob and Carol on a fake Telegram server. Start, auto-join,
-# key handout, photos (metadata removed), key reset, device sync, new key when Carol leaves.
+# key handout, photos (metadata removed), styles (single, 3, random), key reset, device sync, new key when Carol leaves.
 # Needs: pip install playwright pillow; Chrome.
 import tempfile
 from PIL import Image, ImageDraw
@@ -106,6 +106,35 @@ with sync_playwright() as p:
         t=pg.inner_text('#log');log('5.',nm,'reads all:',all(x in t for x in ['hi all from Alice','Bob here','Carol says hey']))
     log('   Bob view:',lines(B)[:400])
     log('   group stored in Telegram:',[m['text'][:16] for m in gmsgs][-3:])
+    # styles
+    def set_style(pg,mode,rand=False,three=None,one=None):
+        pg.click('#styleBtn');pg.wait_for_selector('#styleDlg[open]')
+        pg.check(f'input[name=smode][value={mode}]')
+        if mode=='single':
+            if rand: pg.check('#sOneRand')
+            else: pg.uncheck('#sOneRand'); pg.select_option('#sOne',one)
+        if mode=='three':
+            if rand: pg.check('#sThreeRand')
+            else:
+                pg.uncheck('#sThreeRand')
+                for i in pg.query_selector_all('#sThree input:checked'): i.uncheck()
+                for k in three: pg.check(f'#sThree input[value={k}]')
+        pg.wait_for_timeout(200);prev=pg.inner_text('#sPreview');pg.click('#sDone');return prev
+    log('S. Alice preview:',set_style(A1,'three',rand=True)[:60]);A1.screenshot(path='/tmp/s_style_btn.png')
+    A1.click('#styleBtn');A1.wait_for_selector('#styleDlg[open]');A1.screenshot(path='/tmp/s_style.png');A1.click('#sCancel')
+    log('   Bob preview:',set_style(B,'single',rand=True)[:60])
+    log('   Carol preview:',set_style(C,'three',three=['kana','rune','emoji'])[:60])
+    log('   buttons:',A1.inner_text('#styleBtn'),'|',B.inner_text('#styleBtn'),'|',C.inner_text('#styleBtn'))
+    sent=[]
+    for pg,nm in [(A1,'A'),(B,'B'),(C,'C')]:
+        for i in range(3):
+            t=f'style test {nm}{i}';sent.append(t);pg.fill('#text',t);pg.press('#text','Enter');pump(2)
+    pump(3)
+    for nm,pg in [('A1',A1),('B',B),('C',C)]:
+        t=pg.inner_text('#log');log('   ',nm,'reads all 9:',all(x in t for x in sent))
+    import importlib
+    for m in gmsgs[-9:]:
+        log('     stored:',m['text'][:24])
     # photo
     A1.set_input_files('#pick',TESTJPG);pump(6)
     for nm,pg in [('B',B),('C',C)]:

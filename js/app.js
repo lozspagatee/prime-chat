@@ -74,7 +74,7 @@ const TG = window.PC_TRANSPORT || RealTG;
 
 // ---------- state ----------
 // chats[cid] = { links:[{s,id,fp,t,rsa,syncId}], theirN, invitedAt, pending, life, rots:[{id,a,t}], done:[msg ids] }
-const S = { cfg: store.json('pc.cfg', null), me: null, myId: null, name: '', chats: {}, dialogs: [], open: null, view: {}, unread: {}, style: store.get('pc.style') || 'mix', selfDone: new Set(), keyshare: null, keyshares: [] };
+const S = { cfg: store.json('pc.cfg', null), me: null, myId: null, name: '', chats: {}, dialogs: [], open: null, view: {}, unread: {}, style: null, selfDone: new Set(), keyshare: null, keyshares: [] };
 async function loadChats() {
   const raw = store.json('pc.chats', {});
   for (const [cid, c] of Object.entries(raw)) {
@@ -87,6 +87,28 @@ function saveChats() {
   const o = {};
   for (const [cid, c] of Object.entries(S.chats)) o[cid] = { links: c.links.map(l => ({ s: P.b64(l.s), t: l.t, rsa: l.rsa, syncId: l.syncId })), theirN: c.theirN ? c.theirN.toString() : null, invitedAt: c.invitedAt, pending: c.pending ? { n: c.pending.n.toString(), date: c.pending.date } : null, life: c.life, rots: c.rots, done: c.done.slice(-300), members: c.members, keyOwner: c.keyOwner, keyed: c.keyed, wait: c.wait, joinedAt: c.joinedAt, offer: c.offer };
   store.set('pc.chats', JSON.stringify(o));
+}
+// ---------- output style: single alphabet, mix of three, or everything; single and three can be random ----------
+function loadStyle() {
+  const raw = store.get('pc.style');
+  try { const o = JSON.parse(raw); if (o && o.mode) return o; } catch {}
+  if (raw && raw !== 'mix' && P.STY[raw]) return { mode: 'single', one: raw, three: ['kana', 'hangul', 'cjk'] };
+  return { mode: 'all', one: 'cjk', three: ['kana', 'hangul', 'cjk'] };
+}
+S.style = loadStyle();
+const saveStyle = () => store.set('pc.style', JSON.stringify(S.style));
+// The concrete style for one message (random modes pick afresh every time).
+function stNow() {
+  const y = S.style;
+  if (y.mode === 'single') return y.one === 'random' ? P.pickRandom(1) : y.one;
+  if (y.mode === 'three') return y.three === 'random' ? P.pickRandom(3) : y.three;
+  return 'mix';
+}
+function styleSummary() {
+  const y = S.style;
+  if (y.mode === 'single') return y.one === 'random' ? 'Random single' : P.STY[y.one].name;
+  if (y.mode === 'three') return y.three === 'random' ? 'Random mix of 3' : P.styleName(y.three);
+  return 'Everything mixed';
 }
 const chat = cid => S.chats[cid] || (S.chats[cid] = { links: [], theirN: null, invitedAt: 0, pending: null, life: 0, rots: [], done: [], members: {}, keyOwner: null, keyed: {}, wait: {}, joinedAt: 0, offer: null });
 const isGroup = cid => !!(dlg(cid) || {}).group;
@@ -127,8 +149,8 @@ async function importSelf() { try { for (const m of await TG.selfHistory()) awai
 
 // ---------- key lifetime: rotate with Diffie-Hellman, then delete old secrets ----------
 // Use the chosen output style, unless the result would be too long for Telegram; then the shortest (Chinese).
-async function sealStyled(text, L, limit) { const t = await P.sealText(text, L, S.style); return t.length <= limit ? t : P.sealText(text, L, 'cjk'); }
-function gkeyStyled(members, secret) { const ts = P.gkeyTexts(members, secret, S.style); return ts.every(t => t.length <= 4096) ? ts : P.gkeyTexts(members, secret, 'cjk', 15); }
+async function sealStyled(text, L, limit) { const t = await P.sealText(text, L, stNow()); return t.length <= limit ? t : P.sealText(text, L, 'cjk'); }
+function gkeyStyled(members, secret) { const ts = P.gkeyTexts(members, secret, stNow()); return ts.every(t => t.length <= 4096) ? ts : P.gkeyTexts(members, secret, 'cjk', 15); }
 async function sendCtrl(cid, obj, L) { const m = await TG.send(dlg(cid), await sealStyled(P.ctrlText(obj), L || activeLink(cid), 4096)); chat(cid).done.push(m.id); saveChats(); return m; }
 async function maybeRotate(cid, userAction) {
   const c = chat(cid), L = activeLink(cid);
@@ -298,13 +320,13 @@ async function startGroup() {
   try {
     c.members[S.myId] = S.me.n.toString(16);
     await addLink(cid, P.rnd(32)); c.keyOwner = S.myId; saveChats();
-    const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId }));
+    const m = await sendRaw(cid, P.gjoinText(S.me, stNow())); put(cid, await process(cid, { ...m, from: S.myId }));
     renderAll();
   } catch (e) { say('barMsg', e.message, 'bad'); }
 }
 async function joinGroup() {
   const cid = S.open;
-  try { const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId })); renderAll(); }
+  try { const m = await sendRaw(cid, P.gjoinText(S.me, stNow())); put(cid, await process(cid, { ...m, from: S.myId })); renderAll(); }
   catch (e) { say('barMsg', e.message, 'bad'); }
 }
 
@@ -358,6 +380,41 @@ function renderLog() {
   for (const it of items) if (it.kind === 'img' && it.state === 'idle' && it.meta.s < 5 * 1048576) loadImg(cid, it);
 }
 
+// ---------- style picker ----------
+function openStyle() {
+  const y = S.style;
+  for (const r of document.querySelectorAll('input[name=smode]')) r.checked = r.value === y.mode;
+  $('sOne').innerHTML = P.KEYS.map(k => `<option value="${k}"${k === y.one ? ' selected' : ''}>${esc(P.STY[k].name)}</option>`).join('');
+  $('sOneRand').checked = y.one === 'random'; $('sOne').disabled = y.one === 'random';
+  if (y.one === 'random') $('sOne').value = 'cjk';
+  const three = Array.isArray(y.three) ? y.three : (y.pick3 || ['kana', 'hangul', 'cjk']);
+  $('sThree').innerHTML = P.KEYS.map(k => `<label class="chipbox"><input type="checkbox" value="${k}"${three.includes(k) ? ' checked' : ''}> ${esc(P.STY[k].name)}</label>`).join('');
+  $('sThreeRand').checked = y.three === 'random';
+  styleUI(); $('styleDlg').showModal();
+}
+function readStyle() {
+  const mode = (document.querySelector('input[name=smode]:checked') || {}).value || 'all';
+  const picked = [...document.querySelectorAll('#sThree input:checked')].map(i => i.value);
+  return { mode, one: $('sOneRand').checked ? 'random' : $('sOne').value, three: $('sThreeRand').checked ? 'random' : picked, pick3: picked.length === 3 ? picked : (S.style.pick3 || ['kana', 'hangul', 'cjk']) };
+}
+async function styleUI() {
+  const y = readStyle();
+  $('sOnePane').hidden = y.mode !== 'single'; $('sThreePane').hidden = y.mode !== 'three';
+  $('sOne').disabled = y.one === 'random';
+  const random3 = y.three === 'random';
+  for (const i of document.querySelectorAll('#sThree input')) i.disabled = random3 || (!i.checked && document.querySelectorAll('#sThree input:checked').length >= 3);
+  const bad = y.mode === 'three' && !random3 && y.three.length !== 3;
+  $('sNote').textContent = bad ? 'Pick exactly 3 alphabets (' + y.three.length + ' picked).' : '';
+  $('sDone').disabled = bad;
+  if (bad) { $('sPreview').textContent = ''; return; }
+  const keep = S.style; S.style = y; const st = stNow(); S.style = keep;
+  const L = await P.makeLink(new Uint8Array(32));
+  $('sPreview').textContent = (y.one === 'random' && y.mode === 'single') || (random3 && y.mode === 'three') ? 'For example (' + P.styleName(st) + '): ' + await P.sealText('See you at 7?', L, st) : await P.sealText('See you at 7?', L, st);
+}
+$('styleDlg').addEventListener('change', styleUI);
+$('sDone').onclick = () => { S.style = readStyle(); saveStyle(); $('styleDlg').close(); if ($('styleBtn')) $('styleBtn').textContent = 'Style: ' + styleSummary(); };
+$('sCancel').onclick = () => $('styleDlg').close();
+
 // ---------- photos ----------
 const IMG = new Map();
 async function loadImg(cid, it) {
@@ -397,7 +454,7 @@ async function sendPhotos(files) {
     } catch (e) { say('barMsg', 'Photo not sent: ' + e.message, 'bad'); }
   }
 }
-const styleOpts = () => Object.keys(P.STY).map(k => `<option value="${k}"${k === S.style ? ' selected' : ''}>${esc(P.STY[k].name)}</option>`).join('');
+
 function renderBar() {
   const cid = S.open, c = chat(cid), bar = $('bar'); bar.hidden = false;
   if (c.pending) {
@@ -421,11 +478,11 @@ function renderBar() {
     $('inv').onclick = () => invite(false); return;
   }
   if (document.getElementById('compose')) return;
-  bar.innerHTML = `<div class="opts"><span>Messages are encrypted before they reach Telegram.</span><label class="row" style="gap:6px">Style <select id="style">${styleOpts()}</select></label></div>
+  bar.innerHTML = `<div class="opts"><span>Messages are encrypted before they reach Telegram.</span><button type="button" id="styleBtn" class="stylebtn">Style: ${esc(styleSummary())}</button></div>
     <form class="compose" id="compose"><button type="button" id="attach" aria-label="Send a photo" title="Send a photo">📷</button><input type="file" id="pick" accept="image/*" multiple hidden><textarea id="text" rows="1" placeholder="Message, or paste a photo" aria-label="Message"></textarea><button class="pri">Send</button></form><p class="msg" id="barMsg"></p>`;
   $('attach').onclick = () => $('pick').click();
   $('pick').onchange = e => { sendPhotos([...e.target.files]); e.target.value = ''; };
-  $('style').onchange = e => { S.style = e.target.value; store.set('pc.style', S.style); };
+  $('styleBtn').onclick = openStyle;
   const t = $('text');
   t.oninput = () => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px'; };
   t.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('compose').requestSubmit(); } };
@@ -462,13 +519,13 @@ let armed = '';
 async function invite(again) {
   const cid = S.open;
   if (again) { if (armed !== 'relink') { armed = 'relink'; say('barMsg', 'A new link replaces the current secret for new messages. Press "New link" again to send a fresh invite.', 'bad'); setTimeout(() => { armed = ''; }, 6000); return; } armed = ''; }
-  try { const m = await sendRaw(cid, P.inviteText(S.me, S.style)); put(cid, await process(cid, m)); renderAll(); }
+  try { const m = await sendRaw(cid, P.inviteText(S.me, stNow())); put(cid, await process(cid, m)); renderAll(); }
   catch (e) { say('barMsg', e.message, 'bad'); }
 }
 async function accept() {
   const cid = S.open, c = chat(cid); if (!c.pending) return;
   try {
-    const s = P.rnd(32), m = await sendRaw(cid, P.acceptText(S.me, c.pending.n, s, S.style));
+    const s = P.rnd(32), m = await sendRaw(cid, P.acceptText(S.me, c.pending.n, s, stNow()));
     const L = await addLink(cid, s, { rsa: true });
     put(cid, { id: m.id, out: true, date: m.date, kind: 'sys', text: 'You accepted. Encrypted chat started, secret ' + L.fp });
     renderAll(); maybeRotate(cid);
@@ -485,8 +542,8 @@ async function send() {
   t.disabled = true;
   try {
     await maybeRotate(cid, true);
-    const L = activeLink(cid), m = await sendRaw(cid, await P.sealText(text, L, S.style));
-    put(cid, { id: m.id, out: true, date: m.date, kind: 'text', text, st: S.style, fp: L.fp });
+    const L = activeLink(cid), st = stNow(), m = await sendRaw(cid, await P.sealText(text, L, st));
+    put(cid, { id: m.id, out: true, date: m.date, kind: 'text', text, st, fp: L.fp });
     t.value = ''; t.style.height = 'auto'; renderHead(); renderLog(); say('barMsg', '');
   } catch (e) { say('barMsg', 'Not sent: ' + e.message, 'bad'); }
   t.disabled = false; t.focus();
@@ -593,7 +650,7 @@ async function afterKeyChange(gotFromOtherDevice) {
   for (const [cid, c] of Object.entries(S.chats)) {
     if (!isGroup(cid) || !c.links.length) continue;
     if (c.members[S.myId] === S.me.n.toString(16)) continue;
-    try { const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId })); } catch (e) { console.warn('re-announce failed', e); }
+    try { const m = await sendRaw(cid, P.gjoinText(S.me, stNow())); put(cid, await process(cid, { ...m, from: S.myId })); } catch (e) { console.warn('re-announce failed', e); }
   }
 }
 // Post any secrets that are not yet in Saved Messages (for example after a key transfer or new keys).

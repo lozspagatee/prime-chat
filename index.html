@@ -77,6 +77,11 @@ select{min-height:44px;width:auto;padding:0 10px}
 .compose #attach{padding:0 12px;font-size:20px}
 .pic{padding:6px}
 .pic{width:fit-content}
+.stylebtn{min-height:36px;padding:0 12px;font-size:13px;max-width:60%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chipbox{display:flex;align-items:center;gap:6px;min-height:40px;padding:0 10px;border:1px solid var(--line);border-radius:10px;font-size:14px;cursor:pointer}
+.chipbox:has(input:checked){border-color:var(--a);background:var(--card)}
+.chipbox input{width:16px;height:16px}
 .photo{display:block;width:min(300px,62vw);height:auto;border-radius:10px;cursor:zoom-in;background:var(--card)}
 .photo.wait{width:240px;max-width:100%;display:grid;place-items:center;color:var(--mute);font-size:13px;cursor:default}
 .loadimg{min-height:44px;margin:2px}
@@ -157,6 +162,30 @@ dialog h3{margin:18px 0 6px;font-size:16px}
     <div class="bar" id="bar" hidden></div>
   </section>
 </div>
+
+<dialog id="styleDlg" aria-label="Message style"><div class="in2">
+  <h2>Message style</h2>
+  <p class="hint">How your encrypted messages look in Telegram. Your friends' apps read any style automatically.</p>
+  <div class="row" role="radiogroup" aria-label="Style mode">
+    <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="smode" value="single" style="width:18px;height:18px"> Single alphabet</label>
+    <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="smode" value="three" style="width:18px;height:18px"> Mix of 3</label>
+    <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="smode" value="all" style="width:18px;height:18px"> Everything mixed</label>
+  </div>
+  <div id="sOnePane">
+    <h3>Alphabet</h3>
+    <div class="row"><select id="sOne" aria-label="Alphabet"></select>
+    <label class="row" style="gap:6px;min-height:44px"><input type="checkbox" id="sOneRand" style="width:18px;height:18px"> Random for every message</label></div>
+  </div>
+  <div id="sThreePane">
+    <h3>Pick 3 alphabets</h3>
+    <label class="row" style="gap:6px;min-height:44px;margin-bottom:6px"><input type="checkbox" id="sThreeRand" style="width:18px;height:18px"> Random combination for every message</label>
+    <div id="sThree" class="chips"></div>
+  </div>
+  <h3>Preview</h3>
+  <div class="slab" id="sPreview" style="font-size:18px"></div>
+  <p class="msg bad" id="sNote"></p>
+  <div class="row" style="justify-content:flex-end"><button id="sCancel">Cancel</button><button class="pri" id="sDone">Done</button></div>
+</div></dialog>
 
 <dialog id="viewer" aria-label="Photo"><img id="viewImg" alt="Photo, full size"></dialog>
 
