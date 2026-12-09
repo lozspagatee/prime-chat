@@ -33,6 +33,14 @@ Then open http://localhost:8000.
 
 Your friend can use the same address. Everyone's keys, logins and chats stay in their own browser.
 
+**Install it as an app**
+
+- Android (Chrome): open the address, then menu → **Install app** (or "Add to Home screen").
+- iPhone (Safari): open the address, then Share → **Add to Home Screen**. This also stops Safari
+  from clearing the app's saved keys after a week of not visiting.
+
+It then opens full-screen with its own icon. Updates pushed to GitHub load the next time you open it.
+
 ## First start
 
 1. **API ID.** Get a free `api_id` and `api_hash` at https://my.telegram.org/apps (sign in,

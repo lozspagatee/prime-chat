@@ -2,8 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Prime Chat</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2457d6">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Prime Chat">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%232457d6%22/%3E%3Ctext x=%2232%22 y=%2244%22 font-size=%2232%22 font-family=%22sans-serif%22 font-weight=%22700%22 text-anchor=%22middle%22 fill=%22%23ffd84a%22%3Ep%3C/text%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -11,7 +17,7 @@
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#eef1f4);--mute:light-dark(#5b6672,#97a3af);--line:light-dark(#dfe4e9,#2a323b);--card:light-dark(#f4f6f8,#171d24);--y:#ffd84a;--yk:#101418;--a:light-dark(#2457d6,#7aa2ff);--ak:light-dark(#fff,#0b1020);--ok:light-dark(#0f8a5f,#4fd1a0);--bad:light-dark(#c4361d,#ff8a70)}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 button,select,input,textarea{font:inherit;color:inherit}
 button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--card);cursor:pointer;font-weight:600}
 button.pri{background:var(--a);color:var(--ak);border-color:transparent}
@@ -35,7 +41,7 @@ select{min-height:44px;width:auto;padding:0 10px}
 .panel a{color:var(--a)}
 
 /* app */
-.app{display:grid;grid-template-columns:320px minmax(0,1fr);height:100%}
+.app{display:grid;grid-template-columns:320px minmax(0,1fr);height:100%;height:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
 .side{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .side header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .side header b{font-size:20px}
@@ -156,5 +162,6 @@ dialog h3{margin:18px 0 6px;font-size:16px}
 <script src="vendor/telegram.bundle.js"></script>
 <script src="js/crypto.js"></script>
 <script src="js/app.js"></script>
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});</script>
 </body>
 </html>
