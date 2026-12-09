@@ -1,0 +1,124 @@
+// Prime Chat crypto + wire protocol. No UI here, so it also runs in Node for tests.
+// RSA keys from random primes are used only for the handshake; messages use a
+// shift cipher keyed by a shared 32-byte secret, written in one of 12 alphabets.
+(function (g) {
+'use strict';
+const rnd = n => g.crypto.getRandomValues(new Uint8Array(n));
+const bitlen = n => n.toString(2).length;
+const blen = n => Math.ceil(bitlen(n) / 8);
+const toBig = b => { let h = ''; for (const v of b) h += v.toString(16).padStart(2, '0'); return h ? BigInt('0x' + h) : 0n; };
+const toBytes = (x, k) => { const o = new Uint8Array(k); for (let i = k - 1; i >= 0; i--) { o[i] = Number(x & 255n); x >>= 8n; } return o; };
+const b64 = b => { let s = ''; for (const v of b) s += String.fromCharCode(v); return g.btoa(s); };
+const unb64 = s => Uint8Array.from(g.atob(s), c => c.charCodeAt(0));
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const sha = async b => new Uint8Array(await g.crypto.subtle.digest('SHA-256', b));
+const hex = (b, n) => [...b.slice(0, n)].map(v => v.toString(16).padStart(2, '0')).join('').match(/.{4}/g).join('·');
+
+// ---- primes and RSA ----
+function randBits(bits) { const x = toBig(rnd(Math.ceil(bits / 8))) & ((1n << BigInt(bits)) - 1n); return x | (3n << BigInt(bits - 2)) | 1n; }
+function randBelow(m) { return toBig(rnd(Math.ceil((bitlen(m) + 64) / 8))) % m; }
+function modPow(b, e, m) { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = r * b % m; e >>= 1n; b = b * b % m; } return r; }
+function gcd(a, b) { while (b) [a, b] = [b, a % b]; return a; }
+function modInv(a, m) { let [o, r] = [a, m], [os, s] = [1n, 0n]; while (r) { const q = o / r; [o, r] = [r, o - q * r]; [os, s] = [s, os - q * s]; } return ((os % m) + m) % m; }
+const SMALL = []; for (let i = 2; i < 2000; i++) if (SMALL.every(p => i % p)) SMALL.push(i);
+const SMALLB = SMALL.map(BigInt);
+function isPrime(n, k = 24) {
+  if (n < 2n) return false;
+  for (const p of SMALLB) { if (n === p) return true; if (n % p === 0n) return false; }
+  let d = n - 1n, s = 0; while (!(d & 1n)) { d >>= 1n; s++; }
+  for (let i = 0; i < k; i++) {
+    let x = modPow(2n + randBelow(n - 3n), d, n);
+    if (x === 1n || x === n - 1n) continue;
+    let w = false; for (let j = 1; j < s; j++) { x = x * x % n; if (x === n - 1n) { w = true; break; } }
+    if (!w) return false;
+  }
+  return true;
+}
+const E = 65537n;
+async function genPrime(bits, onTick, st) { for (;;) { st.n++; const c = randBits(bits); if (c % E !== 1n && isPrime(c)) return c; if (st.n % 10 === 0) { onTick && onTick(st.n); await new Promise(r => setTimeout(r)); } } }
+function build(p, q) { const n = p * q, phi = (p - 1n) * (q - 1n); if (gcd(E, phi) !== 1n) return null; return { p, q, n, d: modInv(E, phi), k: blen(n) }; }
+async function makeKeys(bits = 512, onTick) { const st = { n: 0 }; for (;;) { const p = await genPrime(bits, onTick, st), q = await genPrime(bits, onTick, st); const K = p !== q && build(p, q); if (K) { K.tested = st.n; return K; } } }
+function rsaEnc(data, n) { const k = blen(n), ps = []; while (ps.length < k - 3 - data.length) { const r = rnd(1)[0]; if (r) ps.push(r); } return toBytes(modPow(toBig([0, 2, ...ps, 0, ...data]), E, n), k); }
+function rsaDec(b, K) { const c = toBig(b); if (b.length !== K.k || c >= K.n) return null; const em = toBytes(modPow(c, K.d, K.n), K.k), z = em.indexOf(0, 2); if (em[0] !== 0 || em[1] !== 2 || z < 10) return null; return em.slice(z + 1); }
+const skBytes = K => { const h = Math.max(blen(K.p), blen(K.q)); return cat(toBytes(K.p, h), toBytes(K.q, h)); };
+function keysFromBytes(b) { const h = b.length / 2; const K = build(toBig(b.slice(0, h)), toBig(b.slice(h))); if (!K || !isPrime(K.p, 8) || !isPrime(K.q, 8)) throw new Error('That backup is damaged.'); return K; }
+const fpKey = async n => hex(await sha(toBytes(n, blen(n))), 6);
+
+// ---- alphabets (disjoint, so every character names its alphabet) ----
+const R = (a, b, skip = []) => { const o = []; for (let c = a; c <= b; c++) if (!skip.includes(c)) o.push(String.fromCodePoint(c)); return o; };
+const STY = {
+  mix: { name: 'Everything mixed' },
+  ench: { name: 'Enchanting table', chars: ['ᔑ', 'ʖ', 'ᓵ', '↸', 'ᒷ', '⎓', '⊣', '⍑', '╎', '⋮', 'ꖌ', 'ꖎ', 'ᒲ', 'リ', '𝙹', 'ᑑ', '∷', 'ᓭ', '⚍', '⍊', '∴', '⨅'] },
+  kana: { name: 'Japanese kana', chars: [...R(0x3041, 0x3096), ...R(0x30A1, 0x30FA, [0x30EA])] },
+  hangul: { name: 'Korean', chars: R(0xAC00, 0xD7A3) },
+  cjk: { name: 'Chinese', chars: R(0x4E00, 0x4E00 + 16383) },
+  hiero: { name: 'Hieroglyphs', chars: R(0x13000, 0x1342E) },
+  cune: { name: 'Cuneiform', chars: R(0x12000, 0x12399) },
+  emoji: { name: 'Emoji', chars: [...R(0x1F300, 0x1F320), ...R(0x1F32D, 0x1F335), ...R(0x1F337, 0x1F37C), ...R(0x1F37E, 0x1F393), ...R(0x1F400, 0x1F43E), ...R(0x1F440, 0x1F440), ...R(0x1F442, 0x1F4FC), ...R(0x1F600, 0x1F64F), ...R(0x1F680, 0x1F6C5)] },
+  braille: { name: 'Braille', chars: R(0x2801, 0x28FF) },
+  rune: { name: 'Runes', chars: R(0x16A0, 0x16F0) },
+  sym: { name: 'Symbols', chars: [...R(0x2701, 0x27BF), ...R(0x2600, 0x2640)] },
+  asc: { name: 'ASCII', chars: R(33, 126, [42, 95, 96, 126]) }
+};
+const KEYS = Object.keys(STY).filter(k => k !== 'mix'), WHO = new Map();
+for (const k of KEYS) { const A = STY[k]; A.map = new Map(A.chars.map((c, i) => [c, i])); A.N = BigInt(A.chars.length); for (const c of A.chars) WHO.set(c, k); }
+const PAT = ['sym', 'cjk', 'kana', 'ench', 'hiero', 'braille', 'asc', 'hangul', 'emoji', 'rune', 'cune', 'ench', 'kana', 'cjk', 'braille', 'sym', 'hangul', 'hiero', 'asc', 'cune', 'rune', 'emoji'];
+function encodeAs(bytes, st, pre = [1]) { let x = toBig(cat(pre, bytes)), i = 0; const out = []; while (x > 0n) { const A = STY[st === 'mix' ? PAT[i % PAT.length] : st]; out.push(A.chars[Number(x % A.N)]); x /= A.N; i++; } return out.reverse().join(''); }
+// Object kinds: marker 1 = message, marker 2 + type byte = key, link code, backup, invite or accept
+const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept'];
+function decodeAny(s) {
+  const cs = [...s.normalize('NFC').replace(/[\s︎️​-‍⁠]/g, '')];
+  if (!cs.length) throw new Error('Nothing to decode.');
+  const kinds = new Set(cs.map(c => WHO.get(c)));
+  if (kinds.has(undefined)) throw new Error('Not a Prime Chat message.');
+  const st = kinds.size > 1 ? 'mix' : [...kinds][0], m = cs.length; let x = 0n;
+  cs.forEach((c, j) => { const A = STY[st === 'mix' ? PAT[(m - 1 - j) % PAT.length] : st], d = A.map.get(c); if (d === undefined) throw new Error('Changed in transit.'); x = x * A.N + BigInt(d); });
+  let h = x.toString(16); if (h.length % 2) h = '0' + h; const b = Uint8Array.from(h.match(/../g), v => parseInt(v, 16));
+  if (b[0] === 1) return { kind: 'msg', bytes: b.slice(1), st };
+  if (b[0] === 2 && b.length > 2 && KINDS[b[1]]) return { kind: KINDS[b[1]], bytes: b.slice(2), st };
+  throw new Error('Damaged or cut off.');
+}
+
+// ---- shared-secret links and the shift cipher ----
+async function makeLink(s, extra = {}) { const h = await sha(s); return Object.assign({ s, id: h[0], fp: hex(h, 4), t: Date.now() }, extra); }
+async function keystream(sec, nonce, len) { const out = new Uint8Array(len); for (let c = 0; c * 32 < len; c++) { const h = await sha(cat(sec, nonce, new Uint8Array([c >>> 24, c >>> 16 & 255, c >>> 8 & 255, c & 255]))); out.set(h.slice(0, Math.min(32, len - c * 32)), c * 32); } return out; }
+const tagOf = async (sec, nonce, body) => (await sha(cat(sec, new TextEncoder().encode('tag'), nonce, body))).slice(0, 3);
+async function seal(text, L) {
+  const p = new TextEncoder().encode(text), nonce = rnd(6), ks = await keystream(L.s, nonce, p.length);
+  const body = p.map((v, i) => (v + ks[i]) & 255);
+  return cat([L.id], nonce, body, await tagOf(L.s, nonce, body));
+}
+// Returns {text, link} or null when no link opens it.
+async function unseal(b, links) {
+  if (b.length < 10) return null;
+  const id = b[0], nonce = b.slice(1, 7), body = b.slice(7, -3), tag = b.slice(-3);
+  for (const L of links.filter(l => l.id === id)) {
+    const t = await tagOf(L.s, nonce, body);
+    if (t.every((v, i) => v === tag[i])) { const ks = await keystream(L.s, nonce, body.length); return { text: new TextDecoder().decode(body.map((v, i) => (v - ks[i]) & 255)), link: L }; }
+  }
+  return null;
+}
+
+// ---- Telegram wire protocol ----
+const INVITE_LINE = '🔐 Prime Chat invite. Open Prime Chat to accept.';
+const inviteText = (me, st) => INVITE_LINE + '\n' + encodeAs(toBytes(me.n, me.k), st, [2, 4]);
+function acceptText(me, theirN, secret, st) {
+  return encodeAs(cat([me.k >> 8, me.k & 255], toBytes(me.n, me.k), rsaEnc(secret, theirN)), st, [2, 5]);
+}
+const sealText = async (text, L, st) => encodeAs(await seal(text, L), st);
+// Classify any Telegram message text. Returns null for ordinary unencrypted text.
+function parseWire(text) {
+  if (!text) return null;
+  const line = text.trim().split('\n').pop();
+  let d; try { d = decodeAny(line); } catch { return null; }
+  if (d.kind === 'msg') return d.bytes.length >= 10 ? { type: 'msg', bytes: d.bytes, st: d.st } : null;
+  if (d.kind === 'invite') { const n = toBig(d.bytes); return bitlen(n) >= 1000 ? { type: 'invite', n, st: d.st } : null; }
+  if (d.kind === 'accept') {
+    const b = d.bytes, kn = (b[0] << 8) | b[1]; if (kn < 100 || b.length < 2 + kn) return null;
+    return { type: 'accept', n: toBig(b.slice(2, 2 + kn)), enc: b.slice(2 + kn), st: d.st };
+  }
+  return { type: d.kind, st: d.st };
+}
+
+g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE };
+})(typeof window !== 'undefined' ? window : globalThis);

@@ -1,0 +1,16 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs && mv telegram.bundle.js ../vendor/" },
+  "dependencies": {
+    "telegram": "2.26.22",
+    "esbuild": "^0.28.2",
+    "buffer": "^6.0.3",
+    "process": "^0.11.10",
+    "events": "^3.3.0",
+    "util": "^0.12.5",
+    "os-browserify": "^0.3.0",
+    "path-browserify": "^1.0.1",
+    "stream-browserify": "^3.0.0"
+  }
+}
