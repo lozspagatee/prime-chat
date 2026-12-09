@@ -9,8 +9,8 @@ const MIN = 60e3, GRACE = 5 * MIN;
 const focused = () => document.visibilityState === 'visible' && document.hasFocus();
 
 // ---------- storage: "remember" uses localStorage; "forget" keeps secrets in sessionStorage ----------
-const ALWAYS = ['pc.cfg', 'pc.mode', 'pc.style'];
-const ls = (() => { try { return window.localStorage; } catch { return null; } })();
+const ALWAYS = ['pc.cfg', 'pc.mode', 'pc.style', 'pc.notify'];
+const ls = (window.primeDesktop && window.primeDesktop.store) || (() => { try { return window.localStorage; } catch { return null; } })();
 const ss = (() => { try { return window.sessionStorage; } catch { return null; } })();
 let MODE = (ls && ls.getItem('pc.mode')) || 'remember';
 const where = k => (MODE === 'forget' && !ALWAYS.includes(k) ? ss : ls);
@@ -281,7 +281,7 @@ async function reprocessOpen() {
   S.view[cid] = v; renderAll();
 }
 async function openChat(cid) {
-  S.open = cid; S.unread[cid] = 0; $('vApp').classList.add('chatopen');
+  S.open = cid; S.unread[cid] = 0; updateBadge(); $('vApp').classList.add('chatopen');
   renderList(); renderHead(); $('log').innerHTML = '<div class="empty">Loading messages…</div>'; $('bar').hidden = true; $('bar').innerHTML = '';
   try {
     const ms = await TG.history(dlg(cid)); lastHistory[cid] = ms;
@@ -335,10 +335,23 @@ async function incoming(cid, m) {
   if (lastHistory[cid]) lastHistory[cid].push(m);
   const it = await process(cid, m, true);
   if (S.view[cid]) put(cid, it);
+  const looking = S.open === cid && focused();
   if (S.open === cid) { renderHead(); renderLog(); if (!it || it.kind === 'sys') renderBar(); }
-  else if (!m.out && it) S.unread[cid] = (S.unread[cid] || 0) + 1;
-  renderList();
+  if (!looking && !m.out && it && (it.kind === 'text' || it.kind === 'plain')) { S.unread[cid] = (S.unread[cid] || 0) + 1; notify(cid, it); }
+  renderList(); updateBadge();
 }
+
+// ---------- desktop app: notifications and tray badge ----------
+const DESK = window.primeDesktop || null;
+const totalUnread = () => Object.values(S.unread).reduce((a, b) => a + (b || 0), 0);
+function updateBadge() { if (DESK) DESK.unread(totalUnread()); }
+function notify(cid, it) {
+  if (!DESK || store.get('pc.notify') === 'off' || typeof Notification === 'undefined') return;
+  const body = it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text;
+  const n = new Notification(nameOf(cid), { body: body.slice(0, 200), silent: false });
+  n.onclick = () => { DESK.show(); if (S.open !== cid) openChat(cid); };
+}
+window.addEventListener('focus', () => { if (S.open && S.unread[S.open]) { S.unread[S.open] = 0; renderList(); updateBadge(); } });
 
 // ---------- settings ----------
 async function renderSettings() {
@@ -346,6 +359,8 @@ async function renderSettings() {
   $('keyInfo').innerHTML = S.me ? `${P.bitlen(S.me.n)}-bit key · fingerprint <span class="mono">${esc(await P.fpKey(S.me.n))}</span>` : 'No keys yet.';
   $('skBox').hidden = true;
   for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === MODE;
+  $('deskSec').hidden = !window.primeDesktop;
+  for (const r of document.querySelectorAll('input[name=notify]')) r.checked = r.value === (store.get('pc.notify') || 'text');
 }
 const skOut = () => P.encodeAs(P.skBytes(S.me), 'asc', [2, 3]);
 function wireSettings() {
@@ -374,6 +389,7 @@ function wireSettings() {
     if (!S.keyshares.length) return say('shareMsg', 'There is no key transfer in your Saved Messages.', 'ok');
     try { await TG.selfDelete(S.keyshares); S.keyshares = []; S.keyshare = null; say('shareMsg', 'Removed the key transfer from Saved Messages.', 'ok'); } catch (e) { say('shareMsg', e.message, 'bad'); }
   };
+  for (const r of document.querySelectorAll('input[name=notify]')) r.onchange = () => store.set('pc.notify', r.value);
   for (const r of document.querySelectorAll('input[name=mode]')) r.onchange = () => { setMode(r.value); say('modeMsg', r.value === 'forget' ? 'From now on this device forgets your keys and login when the app closes. Set up another device first, so you can get your keys back.' : 'This device will remember you.', r.value === 'forget' ? 'bad' : 'ok'); };
   let sure = false;
   $('regen').onclick = async () => {

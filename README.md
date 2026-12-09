@@ -41,6 +41,11 @@ Your friend can use the same address. Everyone's keys, logins and chats stay in 
 
 It then opens full-screen with its own icon. Updates pushed to GitHub load the next time you open it.
 
+## Desktop app (Windows)
+
+There is also a Windows app with a tray icon, background receiving and notifications. See
+[desktop/README.md](desktop/README.md).
+
 ## First start
 
 1. **API ID.** Get a free `api_id` and `api_hash` at https://my.telegram.org/apps (sign in,
@@ -130,4 +135,5 @@ vendor/telegram.bundle.js  GramJS 2.26.22 (MIT licence) bundled for the browser
 tools/                   how the GramJS bundle was built (npm install && npm run build)
 tests/protocol.test.mjs  node tests/protocol.test.mjs runs the handshake in every style
 tests/three_devices.py   python tests/three_devices.py: two people, three devices, rotation and expiry
+desktop/                 Windows app (Electron) with tray icon; see desktop/README.md
 ```

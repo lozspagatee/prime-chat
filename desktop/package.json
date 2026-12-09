@@ -1,0 +1,41 @@
+{
+  "name": "prime-chat-desktop",
+  "productName": "Prime Chat",
+  "version": "1.0.0",
+  "description": "Prime Chat desktop app (unofficial app using the Telegram API)",
+  "main": "main.js",
+  "author": "lozspagatee",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "sync": "node sync-web.js",
+    "start": "npm run sync && electron .",
+    "build": "npm run sync && electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "45.6.2",
+    "electron-builder": "26.18.0",
+    "resedit": "2.0.3"
+  },
+  "build": {
+    "appId": "io.github.lozspagatee.primechat",
+    "productName": "Prime Chat",
+    "files": ["main.js", "preload.js", "web/**", "build/icon.png", "build/tray*.png"],
+    "directories": { "output": "dist" },
+    "afterPack": "./set-icon.js",
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Prime Chat",
+      "artifactName": "PrimeChat-Setup-${version}.exe"
+    },
+    "portable": { "artifactName": "PrimeChat-Portable-${version}.exe" }
+  }
+}

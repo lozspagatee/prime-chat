@@ -1,0 +1,25 @@
+# Builds the Windows desktop app (installer + portable .exe) on GitHub's Windows machines.
+# Run it from the Actions tab ("Build desktop app" → Run workflow), or push a tag like v1.0.1.
+name: Build desktop app
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrimeChat-Windows
+          path: |
+            desktop/dist/*.exe
