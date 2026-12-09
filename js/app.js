@@ -9,7 +9,7 @@ const MIN = 60e3, GRACE = 5 * MIN;
 const focused = () => document.visibilityState === 'visible' && document.hasFocus();
 
 // ---------- storage: "remember" uses localStorage; "forget" keeps secrets in sessionStorage ----------
-const ALWAYS = ['pc.cfg', 'pc.mode', 'pc.style', 'pc.notify'];
+const ALWAYS = ['pc.cfg', 'pc.mode', 'pc.style', 'pc.notify', 'pc.prefs'];
 const ls = (window.primeDesktop && window.primeDesktop.store) || (() => { try { return window.localStorage; } catch { return null; } })();
 const ss = (() => { try { return window.sessionStorage; } catch { return null; } })();
 let MODE = (ls && ls.getItem('pc.mode')) || 'remember';
@@ -52,7 +52,7 @@ const RealTG = {
   async dialogs() {
     const ds = await this.c.getDialogs({ limit: 200 });
     return ds.filter(d => d.entity && ((d.isUser && !d.entity.bot && !d.entity.self && !d.entity.deleted) || d.isGroup))
-      .map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity, group: !!d.isGroup }));
+      .map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity, group: !!d.isGroup, date: d.date || 0 }));
   },
   async history(d) { return (await this.c.getMessages(d.entity, { limit: 100 })).reverse().map(norm); },
   async send(d, text) { return norm(await this.c.sendMessage(d.entity, { message: text, parseMode: false, linkPreview: false })); },
@@ -96,6 +96,13 @@ function loadStyle() {
   return { mode: 'all', one: 'cjk', three: ['kana', 'hangul', 'cjk'] };
 }
 S.style = loadStyle();
+// Per-chat preferences on this device: muted (no notifications) and hidden (ignored by Prime Chat).
+S.prefs = Object.assign({ muted: {}, hidden: {} }, store.json('pc.prefs', {}));
+const savePrefs = () => store.set('pc.prefs', JSON.stringify(S.prefs));
+const muted = cid => !!S.prefs.muted[cid], hidden = cid => !!S.prefs.hidden[cid];
+S.lastAt = {}; S.showHidden = false;
+function setDialogs(ds) { ds.forEach((d, i) => { d.idx = i; if (d.date && !(S.lastAt[d.id] > d.date)) S.lastAt[d.id] = d.date; }); S.dialogs = ds; }
+const bump = (cid, date) => { if (date && !(S.lastAt[cid] >= date)) S.lastAt[cid] = date; };
 const saveStyle = () => store.set('pc.style', JSON.stringify(S.style));
 // The concrete style for one message (random modes pick afresh every time).
 function stNow() {
@@ -198,7 +205,7 @@ async function groupDuties(cid) {
 }
 async function tick() {
   for (const cid of Object.keys(S.chats)) {
-    if (!dlg(cid)) continue;
+    if (!dlg(cid) || hidden(cid)) continue;
     if (isGroup(cid)) await groupDuties(cid).catch(console.warn);
     const gone = expire(cid); await maybeRotate(cid);
     if (gone.length && S.open === cid) { renderHead(); renderLog(); }
@@ -340,11 +347,18 @@ function status(cid) {
 }
 function renderList() {
   const q = $('search').value.trim().toLowerCase();
-  const ds = S.dialogs.filter(d => !q || d.title.toLowerCase().includes(q));
-  $('list').innerHTML = ds.length ? ds.map(d => {
+  const order = (a, b) => (S.lastAt[b.id] || 0) - (S.lastAt[a.id] || 0) || a.idx - b.idx;
+  const match = d => !q || d.title.toLowerCase().includes(q);
+  const ds = S.dialogs.filter(d => !hidden(d.id) && match(d)).sort(order);
+  const hs = S.dialogs.filter(d => hidden(d.id) && match(d)).sort(order);
+  const item = d => {
     const col = COLORS[Math.abs([...d.id].reduce((h, ch) => h * 31 + ch.charCodeAt(0) | 0, 7)) % COLORS.length];
-    return `<button class="item" data-id="${esc(d.id)}" aria-current="${S.open === d.id}"><span class="av" style="background:${col}">${esc([...d.title][0] || '?')}</span><span class="t"><b>${esc(d.title)}</b>${status(d.id)}</span>${S.unread[d.id] ? '<span class="dot" aria-label="New messages"></span>' : ''}</button>`;
-  }).join('') : `<p class="hint" style="padding:14px">${q ? 'No chats match.' : 'No one-to-one chats found.'}</p>`;
+    const dot = S.unread[d.id] ? `<span class="dot${muted(d.id) ? ' quiet' : ''}" aria-label="New messages"></span>` : '';
+    return `<button class="item" data-id="${esc(d.id)}" aria-current="${S.open === d.id}"><span class="av" style="background:${col}">${esc([...d.title][0] || '?')}</span><span class="t"><b>${esc(d.title)}${muted(d.id) ? ' <span class="muted" title="Muted">🔕</span>' : ''}</b>${status(d.id)}</span>${dot}</button>`;
+  };
+  const hiddenPart = hs.length ? `<button class="hidtoggle" id="hidToggle" aria-expanded="${S.showHidden}">${S.showHidden ? '▾' : '▸'} Hidden chats (${hs.length})</button>` +
+    (S.showHidden ? hs.map(d => `<div class="hidrow"><span>${esc(d.title)}</span><button class="unhide" data-id="${esc(d.id)}">Unhide</button></div>`).join('') : '') : '';
+  $('list').innerHTML = (ds.length ? ds.map(item).join('') : `<p class="hint" style="padding:14px">${q ? 'No chats match.' : 'No chats found.'}</p>`) + hiddenPart;
 }
 function renderHead() {
   const cid = S.open; if (!cid) return;
@@ -352,9 +366,9 @@ function renderHead() {
   const lifeSel = L ? `<select id="life" aria-label="Key lifetime">${LIFE.map(([v, n]) => `<option value="${v}"${v === c.life ? ' selected' : ''}>${n}</option>`).join('')}</select>` : '';
   const G = isGroup(cid), nMem = Object.keys(c.members).length;
   const sub = L ? (G ? 'Encrypted group · ' + nMem + ' with Prime Chat' : 'Encrypted') + ' · secret <span class="mono">' + esc(L.fp) + '</span>' + (c.life ? ' · rotates ' + esc(lifeName(c.life)) : '') : 'Not encrypted yet';
-  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${sub}</small></div>${lifeSel}${L ? `<button id="relink">${G ? 'New group key' : 'New link'}</button>` : ''}`;
+  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${sub}</small></div>${lifeSel}<button id="chatMenuBtn" aria-label="Chat options" title="Chat options">⋯</button>`;
   $('back').onclick = () => { $('vApp').classList.remove('chatopen'); S.open = null; renderList(); };
-  if ($('relink')) $('relink').onclick = () => G ? rotateGroup(cid).catch(e => say('barMsg', e.message, 'bad')) : invite(true);
+  $('chatMenuBtn').onclick = () => openChatMenu(cid);
   if ($('life')) $('life').onchange = e => setLife(Number(e.target.value));
 }
 function renderLog() {
@@ -504,7 +518,7 @@ async function openChat(cid) {
   S.open = cid; S.unread[cid] = 0; updateBadge(); $('vApp').classList.add('chatopen');
   renderList(); renderHead(); $('log').innerHTML = '<div class="empty">Loading messages…</div>'; $('bar').hidden = true; $('bar').innerHTML = '';
   try {
-    const ms = await TG.history(dlg(cid)); lastHistory[cid] = ms;
+    const ms = await TG.history(dlg(cid)); lastHistory[cid] = ms; if (ms.length) bump(cid, ms[ms.length - 1].date);
     const v = new Map(); for (const m of ms) v.set(m.id, await process(cid, m, false));
     if (S.open !== cid) return;
     S.view[cid] = v; renderAll(); maybeRotate(cid);
@@ -513,7 +527,7 @@ async function openChat(cid) {
 const put = (cid, item) => { if (item) (S.view[cid] || (S.view[cid] = new Map())).set(item.id, item); };
 async function sendRaw(cid, text) {
   if (text.length > 4096) throw new Error('Too long for one Telegram message. Shorten it, or pick a denser style such as Chinese or Korean.');
-  return TG.send(dlg(cid), text);
+  const m = await TG.send(dlg(cid), text); bump(cid, m.date); renderList(); return m;
 }
 let armed = '';
 async function invite(again) {
@@ -550,8 +564,10 @@ async function send() {
 }
 async function incoming(cid, m) {
   if (cid === S.myId) { await handleSelf(m); return; }
+  bump(cid, m.date);
+  if (hidden(cid)) return; // hidden chats are ignored completely
   if (S.view[cid] && S.view[cid].has(m.id)) return;
-  if (!dlg(cid)) { try { S.dialogs = await TG.dialogs(); } catch {} if (!dlg(cid)) return; }
+  if (!dlg(cid)) { try { setDialogs(await TG.dialogs()); } catch {} if (!dlg(cid)) return; }
   if (lastHistory[cid]) lastHistory[cid].push(m);
   const it = await process(cid, m, true);
   if (S.view[cid]) put(cid, it);
@@ -563,10 +579,10 @@ async function incoming(cid, m) {
 
 // ---------- desktop app: notifications and tray badge ----------
 const DESK = window.primeDesktop || null;
-const totalUnread = () => Object.values(S.unread).reduce((a, b) => a + (b || 0), 0);
+const totalUnread = () => Object.entries(S.unread).filter(([cid]) => !muted(cid) && !hidden(cid)).reduce((a, [, n]) => a + (n || 0), 0);
 function updateBadge() { if (DESK) DESK.unread(totalUnread()); }
 function notify(cid, it) {
-  if (!DESK || store.get('pc.notify') === 'off' || typeof Notification === 'undefined') return;
+  if (!DESK || muted(cid) || store.get('pc.notify') === 'off' || typeof Notification === 'undefined') return;
   const pre = isGroup(cid) && it.who ? who(it.who) + ': ' : '';
   const body = pre + (it.kind === 'img' ? '🔒 🖼 Photo' : it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text);
   const n = new Notification(nameOf(cid), { body: body.slice(0, 200), silent: false });
@@ -699,7 +715,7 @@ async function connect() {
     busy('Reading your Saved Messages…');
     await importSelf();
     if (!S.me) { if (S.keyshare) await chooseKeys(); else await makeKeys(); busy('Syncing chats from your other devices…'); S.selfDone.clear(); await importSelf(); }
-    S.dialogs = await TG.dialogs();
+    setDialogs(await TG.dialogs());
     TG.onMessage((cid, m) => incoming(cid, m).catch(console.error));
     show('vApp'); busy(''); renderList();
     await tick(); setInterval(() => tick().catch(console.error), 30000);
@@ -714,7 +730,27 @@ $('setupForm').onsubmit = e => {
   S.cfg = { apiId: id, apiHash: hash }; store.set('pc.cfg', JSON.stringify(S.cfg)); start();
 };
 $('loginForm').onsubmit = e => { e.preventDefault(); const v = $('loginIn').value.trim(); if (!v || !answer) return; say('loginMsg', ''); $('loginBtn').disabled = true; const a = answer; answer = null; a(v); };
-$('list').onclick = e => { const b = e.target.closest('.item'); if (b) openChat(b.dataset.id); };
+$('list').onclick = e => {
+  if (e.target.closest('#hidToggle')) { S.showHidden = !S.showHidden; renderList(); return; }
+  const u = e.target.closest('.unhide'); if (u) { delete S.prefs.hidden[u.dataset.id]; savePrefs(); renderList(); return; }
+  const b = e.target.closest('.item'); if (b) openChat(b.dataset.id);
+};
+// ---------- chat menu: mute, hide, new key ----------
+function openChatMenu(cid) {
+  const L = activeLink(cid), G = isGroup(cid);
+  $('cmTitle').textContent = nameOf(cid);
+  $('cmMute').textContent = muted(cid) ? '🔔 Unmute notifications' : '🔕 Mute notifications';
+  $('cmKey').hidden = !L; $('cmKey').textContent = G ? '🔄 New group key' : '🔄 New link (fresh invite)';
+  $('cmKey').onclick = () => { $('chatMenu').close(); if (G) rotateGroup(cid).catch(e => say('barMsg', e.message, 'bad')); else { armed = 'relink'; invite(true); } };
+  $('cmMute').onclick = () => { if (muted(cid)) delete S.prefs.muted[cid]; else S.prefs.muted[cid] = true; savePrefs(); $('chatMenu').close(); renderList(); updateBadge(); };
+  $('cmHide').onclick = () => {
+    S.prefs.hidden[cid] = true; savePrefs(); $('chatMenu').close();
+    if (S.open === cid) { S.open = null; $('vApp').classList.remove('chatopen'); $('convHead').innerHTML = '<div class="t"><b>Pick a chat</b><small>Hidden chats are at the bottom of the list.</small></div>'; $('log').innerHTML = '<div class="empty">Chat hidden. Prime Chat ignores it until you unhide it.</div>'; $('bar').hidden = true; }
+    renderList(); updateBadge();
+  };
+  $('chatMenu').showModal();
+}
+$('cmClose').onclick = () => $('chatMenu').close();
 $('search').oninput = renderList;
 $('log').onclick = e => {
   const b = e.target.closest('.loadimg');

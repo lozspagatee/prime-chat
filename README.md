@@ -62,6 +62,17 @@ There is also a Windows app with a tray icon, background receiving and notificat
 3. Both sides now share a secret (its fingerprint shows in the chat header, so you can
    compare it on a call if you like). Just type: everything is encrypted automatically.
 
+## Chat list, mute and hide
+
+The chat list keeps the chats with the newest messages at the top. Each chat's **⋯** menu has:
+
+- **Mute notifications:** no notifications and no tray badge for that chat; a grey dot still shows new messages.
+- **Hide this chat:** removes it from the list and Prime Chat ignores it completely (no notifications,
+  no automatic key handling) until you unhide it from **Hidden chats** at the bottom of the list.
+- **New link** / **New group key:** replace the chat's secret.
+
+Mute and hide are saved per device.
+
 ## Message styles
 
 Press **Style** next to the message box:
@@ -80,7 +91,7 @@ Whoever receives the message doesn't need the same setting: their app works out 
    key answers at once; if they are offline, any member's app does it after 2 minutes).
 3. When someone leaves the Telegram group, the apps notice within a few minutes and send a new group
    key to everyone still in it, so the person who left can't read anything after that.
-4. The key-lifetime setting works for groups too. **New group key** in the header replaces the key by hand.
+4. The key-lifetime setting works for groups too. **New group key** in the chat's ⋯ menu replaces the key by hand.
 
 Use it in groups where everyone has agreed to use Prime Chat: members without it only see 🔐 gibberish.
 Group keys are handed out locked with each member's long-term key, so groups have weaker forward

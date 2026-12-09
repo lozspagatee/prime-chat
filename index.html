@@ -55,6 +55,15 @@ select{min-height:44px;width:auto;padding:0 10px}
 .chip{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;border-radius:99px;background:var(--line)}
 .chip.on{background:var(--ok);color:var(--bg)}.chip.inv{background:var(--y);color:var(--yk)}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--a);flex:none}
+.dot.quiet{background:var(--mute)}
+.muted{font-size:12px}
+.hidtoggle{all:unset;box-sizing:border-box;width:100%;padding:12px 14px;color:var(--mute);font-size:14px;font-weight:600;cursor:pointer}
+.hidtoggle:focus-visible{outline:3px solid var(--a);outline-offset:-3px}
+.hidrow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 14px;color:var(--mute);font-size:14px}
+.hidrow button{min-height:36px;font-size:13px}
+.menu{display:flex;flex-direction:column;gap:8px}
+.menu button{text-align:left}
+#chatMenuBtn{padding:0 14px;font-size:18px}
 .conv{display:flex;flex-direction:column;min-height:0}
 .conv header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 14px;border-bottom:1px solid var(--line);min-height:61px}
 .conv header .t{flex:1}.conv header small{display:block;color:var(--mute);font-size:13px}
@@ -185,6 +194,17 @@ dialog h3{margin:18px 0 6px;font-size:16px}
   <div class="slab" id="sPreview" style="font-size:18px"></div>
   <p class="msg bad" id="sNote"></p>
   <div class="row" style="justify-content:flex-end"><button id="sCancel">Cancel</button><button class="pri" id="sDone">Done</button></div>
+</div></dialog>
+
+<dialog id="chatMenu" aria-label="Chat options"><div class="in2">
+  <h2 id="cmTitle">Chat</h2>
+  <div class="menu">
+    <button id="cmMute">🔕 Mute notifications</button>
+    <button id="cmKey">🔄 New link</button>
+    <button id="cmHide">🙈 Hide this chat</button>
+  </div>
+  <p class="hint" style="margin-top:10px">Muted chats send no notifications. Hidden chats disappear from the list and Prime Chat ignores them completely, including encryption housekeeping, until you unhide them from "Hidden chats" at the bottom of the list.</p>
+  <div class="row" style="justify-content:flex-end"><button class="pri" id="cmClose">Done</button></div>
 </div></dialog>
 
 <dialog id="viewer" aria-label="Photo"><img id="viewImg" alt="Photo, full size"></dialog>

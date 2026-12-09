@@ -1,5 +1,5 @@
 # Group chat test: Alice (PC + phone), Bob and Carol on a fake Telegram server. Start, auto-join,
-# key handout, photos (metadata removed), styles (single, 3, random), key reset, device sync, new key when Carol leaves.
+# key handout, photos (metadata removed), styles (single, 3, random), list order, mute, hide, key reset, device sync, new key when Carol leaves.
 # Needs: pip install playwright pillow; Chrome.
 import tempfile
 from PIL import Image, ImageDraw
@@ -135,6 +135,22 @@ with sync_playwright() as p:
     import importlib
     for m in gmsgs[-9:]:
         log('     stored:',m['text'][:24])
+    # ordering, mute, hide
+    def order(pg): return [x.strip() for x in pg.eval_on_selector_all('.item b',"els=>els.map(e=>e.textContent)")]
+    log('L. Bob list before:',order(B))
+    server('A1',json.dumps({'op':'send','peer':'200','text':'plain hello from Alice app','date':int(time.time()*1000)}));pump()
+    log('   after Alice writes 1:1, Bob list:',order(B))
+    B.click('.item:has-text("Friends")');B.wait_for_timeout(500);B.click('#chatMenuBtn');B.click('#cmMute');B.wait_for_timeout(200)
+    B.click('.item:has-text("Alice")');B.wait_for_timeout(500)
+    C.fill('#text','carol while bob looks elsewhere');C.press('#text','Enter');pump()
+    log('   Bob list after group msg:',order(B),'| quiet dot:',B.is_visible('.item:has-text("Friends") .dot.quiet'))
+    C.click('#chatMenuBtn');C.click('#cmHide');C.wait_for_timeout(300)
+    log('H. Carol list after hiding:',order(C),'|',C.inner_text('#list').replace('\n',' / ')[:80])
+    A1.fill('#text','sent while Carol hid it');A1.press('#text','Enter');pump()
+    log('   Carol unread while hidden:',C.evaluate("PCApp.S.unread['-500']||0"))
+    C.click('#hidToggle');C.click('.unhide');C.wait_for_timeout(300);log('   Carol list after unhide:',order(C))
+    C.click('.item:has-text("Friends")');C.wait_for_timeout(800);log('   Carol reads message sent while hidden:','sent while Carol hid it' in C.inner_text('#log'))
+    B.screenshot(path='/tmp/s_list.png');B.click('.item:has-text("Friends")');B.wait_for_timeout(600)
     # photo
     A1.set_input_files('#pick',TESTJPG);pump(6)
     for nm,pg in [('B',B),('C',C)]:
@@ -145,7 +161,7 @@ with sync_playwright() as p:
     import base64;raw=base64.b64decode(stored);log('   file on Telegram: name',NAMES[-1],'| starts with JPEG marker:',raw[12:15]==b'\xff\xd8\xff' or raw[:3]==b'\xff\xd8\xff','| caption:',gmsgs[-1]['text'][:20])
     # Bob resets keys, Alice rotates group key: Bob must still read
     B.click('#openSettings');B.click('#regen');B.click('#regen');B.wait_for_selector('#settings[open]',timeout=90000);B.wait_for_timeout(500);log('K. Bob reset:',B.inner_text('#regenMsg')[:90]);B.click('#closeSettings');pump(6)
-    A1.click('#relink');pump(6)
+    A1.click('#chatMenuBtn');A1.click('#cmKey');pump(6)
     A1.fill('#text','after Bob changed keys');A1.press('#text','Enter');pump()
     log('   Bob reads after his key reset + new group key:','after Bob changed keys' in B.inner_text('#log'))
     log('   Alice sees:',[x for x in A1.inner_text('#log').split('\n') if 'updated their keys' in x][:1])
