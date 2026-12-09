@@ -58,6 +58,35 @@ It then opens full-screen with its own icon. Updates pushed to GitHub load the n
 3. Both sides now share a secret (its fingerprint shows in the chat header, so you can
    compare it on a call if you like). Just type: everything is encrypted automatically.
 
+## Several devices (PC and phone)
+
+1. On the device that already works, open **Settings → Add another device of yours**, choose a
+   passphrase (10+ characters) and press **Send keys to my other devices**. Your keys go into your
+   Telegram Saved Messages, locked with that passphrase.
+2. Open Prime Chat on the other device and sign in. It finds the locked keys and asks for the passphrase.
+3. From then on every chat secret, including new ones from key rotation, is copied to your Saved
+   Messages locked with your own key, so every device reads every chat. Telegram only sees gibberish.
+
+"Remove key transfer" in Settings deletes the locked keys from Saved Messages once all your devices are set up.
+
+## Keys that don't last forever
+
+Each chat has a key lifetime in its header: forever, weekly, daily, hourly or every 10 minutes.
+When it runs out, the apps agree a fresh secret with a Diffie-Hellman exchange over the RFC 7919
+2048-bit safe prime, then delete the old secret (and its copy in Saved Messages) after a 5-minute
+grace period. Old messages then can't be opened by anyone, even with your RSA key. This is called
+forward secrecy. The setting applies to both people in the chat.
+
+Rotation happens on whichever device you are looking at. If the other person's app is closed, the
+rotation finishes the next time they open the chat.
+
+## Forget-on-close mode
+
+Settings → **On this device → Forget everything when I close the app** keeps your keys, chat
+secrets and Telegram login only until the app or tab closes. Next time, sign in and enter your
+passphrase again. Useful on a borrowed computer. Each sign-in shows up as a new session under
+Telegram → Settings → Devices, where you can end old ones.
+
 Messages that arrive while Prime Chat is closed are decrypted from the Telegram history
 the next time you open the chat. Unencrypted messages sent from the normal Telegram app
 still show, marked "not encrypted".
@@ -70,6 +99,8 @@ still show, marked "not encrypted".
 | Invite | Your public key n, written in the chosen alphabet. |
 | Accept | Your friend's public key plus a random 32-byte secret, locked with your public key (RSA with random padding). Only your private key can open it. |
 | Messages | Each byte is shifted by its own amount from a SHA-256 keystream of (secret, random 6-byte message number, counter), plus a 3-byte tamper check. |
+| Rotation | Diffie-Hellman with fresh private numbers over the ffdhe2048 safe prime, sent inside sealed messages; old secrets deleted after the chosen lifetime. |
+| Devices | Chat secrets are posted to your Saved Messages, RSA-locked with your own public key. Your keys move between devices locked with a passphrase (PBKDF2, 600,000 rounds, AES-GCM). |
 | Output | The bytes are written in one of 12 alphabets: everything mixed, enchanting table, kana, Korean, Chinese, hieroglyphs, cuneiform, emoji, Braille, runes, symbols or ASCII. Pick it next to the message box. The receiving side works out the alphabet on its own. |
 
 Both sides hold the same secret, so you can read your own sent messages from history too.
@@ -80,8 +111,6 @@ Both sides hold the same secret, so you can read your own sent messages from his
   your Telegram account. Use it only on your own devices, and press "Sign out of Telegram"
   in Settings on any device you stop using. You can also end the session from the official
   app under Settings → Devices.
-- **The encrypted chat lives on this device.** The shared secrets are stored in this browser.
-  On a new device, restore your key backup (Settings), then press "New link" in each chat.
 - **Telegram's rules.** Third-party apps that use the Telegram API are allowed under Telegram's
   API Terms of Service (https://core.telegram.org/api/terms). Each person uses their own api_id.
   Only send encrypted messages to people who accepted an invite, and don't mass-send invites.
@@ -100,4 +129,5 @@ js/app.js                interface, chat state, Telegram connection
 vendor/telegram.bundle.js  GramJS 2.26.22 (MIT licence) bundled for the browser
 tools/                   how the GramJS bundle was built (npm install && npm run build)
 tests/protocol.test.mjs  node tests/protocol.test.mjs runs the handshake in every style
+tests/three_devices.py   python tests/three_devices.py: two people, three devices, rotation and expiry
 ```

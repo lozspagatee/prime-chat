@@ -65,7 +65,7 @@ for (const k of KEYS) { const A = STY[k]; A.map = new Map(A.chars.map((c, i) => 
 const PAT = ['sym', 'cjk', 'kana', 'ench', 'hiero', 'braille', 'asc', 'hangul', 'emoji', 'rune', 'cune', 'ench', 'kana', 'cjk', 'braille', 'sym', 'hangul', 'hiero', 'asc', 'cune', 'rune', 'emoji'];
 function encodeAs(bytes, st, pre = [1]) { let x = toBig(cat(pre, bytes)), i = 0; const out = []; while (x > 0n) { const A = STY[st === 'mix' ? PAT[i % PAT.length] : st]; out.push(A.chars[Number(x % A.N)]); x /= A.N; i++; } return out.reverse().join(''); }
 // Object kinds: marker 1 = message, marker 2 + type byte = key, link code, backup, invite or accept
-const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept'];
+const KINDS = ['', 'pk', 'link', 'sk', 'invite', 'accept', 'sync', 'keyshare'];
 function decodeAny(s) {
   const cs = [...s.normalize('NFC').replace(/[\s︎️​-‍⁠]/g, '')];
   if (!cs.length) throw new Error('Nothing to decode.');
@@ -117,8 +117,54 @@ function parseWire(text) {
     const b = d.bytes, kn = (b[0] << 8) | b[1]; if (kn < 100 || b.length < 2 + kn) return null;
     return { type: 'accept', n: toBig(b.slice(2, 2 + kn)), enc: b.slice(2 + kn), st: d.st };
   }
+  if (d.kind === 'sync' || d.kind === 'keyshare') return { type: d.kind, bytes: d.bytes, st: d.st };
   return { type: d.kind, st: d.st };
 }
 
-g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE };
+// ---- key rotation: Diffie-Hellman over the RFC 7919 ffdhe2048 safe prime ----
+// Each rotation uses fresh private exponents that are thrown away afterwards, so once both
+// sides delete an old secret, nothing left anywhere (not even your RSA key) can recover it.
+const DH_P = BigInt('0xffffffffffffffffadf85458a2bb4a9aafdc5620273d3cf1d8b9c583ce2d3695a9e13641146433fbcc939dce249b3ef97d2fe363630c75d8f681b202aec4617ad3df1ed5d5fd65612433f51f5f066ed0856365553ded1af3b557135e7f57c935984f0c70e0e68b77e2a689daf3efe8721df158a136ade73530acca4f483a797abc0ab182b324fb61d108a94bb2c8e3fbb96adab760d7f4681d4f42a3de394df4ae56ede76372bb190b07a7c8ee0a6d709e02fce1cdf7e2ecc03404cd28342f619172fe9ce98583ff8e4f1232eef28183c3fe3b1b4c6fad733bb5fcbc2ec22005c58ef1837d1683b2c6f34a26c1b2effa886b423861285c97ffffffffffffffff'), DH_G = 2n;
+function dhStart() { const a = toBig(rnd(32)) | (1n << 255n); return { a, A: modPow(DH_G, a, DH_P) }; }
+async function dhFinish(a, B) {
+  if (B <= 1n || B >= DH_P - 1n) throw new Error('bad DH value');
+  return sha(cat(new TextEncoder().encode('pc-rotate'), toBytes(modPow(B, a, DH_P), 256)));
+}
+// Control messages travel inside normal sealed messages, so they are authenticated by the current secret.
+const CTRL = '\u0000PC:';
+const ctrlText = o => CTRL + JSON.stringify(o);
+const ctrlParse = t => { if (!t.startsWith(CTRL)) return null; try { return JSON.parse(t.slice(CTRL.length)); } catch { return null; } };
+
+// ---- device sync through Saved Messages: chat secrets locked with your own RSA key ----
+const SYNC_LINE = '🔐 Prime Chat device sync. Safe to ignore.';
+function syncText(me, chatId, secret, exp, st = 'cjk') {
+  const id = new TextEncoder().encode(String(chatId)); if (id.length > 40) throw new Error('chat id too long');
+  const e = Math.max(0, Math.floor(exp || 0));
+  const body = cat([id.length], id, secret, toBytes(BigInt(e), 5));
+  return SYNC_LINE + '\n' + encodeAs(rsaEnc(body, me.n), st, [2, 6]);
+}
+function syncOpen(enc, me) {
+  const b = rsaDec(enc, me); if (!b) return null;
+  const n = b[0]; if (b.length !== 1 + n + 32 + 5) return null;
+  return { chatId: new TextDecoder().decode(b.slice(1, 1 + n)), secret: b.slice(1 + n, 1 + n + 32), exp: Number(toBig(b.slice(1 + n + 32))) };
+}
+
+// ---- moving your private key to another device of yours, locked with a passphrase ----
+const KEYSHARE_LINE = '🔐 Prime Chat key transfer. Safe to ignore.';
+async function passKey(pass, salt) {
+  const base = await g.crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return g.crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function keyshareText(me, pass, st = 'cjk') {
+  const salt = rnd(16), iv = rnd(12), k = await passKey(pass, salt);
+  const ct = new Uint8Array(await g.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, skBytes(me)));
+  return KEYSHARE_LINE + '\n' + encodeAs(cat(salt, iv, ct), st, [2, 7]);
+}
+async function keyshareOpen(bytes, pass) {
+  const salt = bytes.slice(0, 16), iv = bytes.slice(16, 28), ct = bytes.slice(28), k = await passKey(pass, salt);
+  let pt; try { pt = new Uint8Array(await g.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, k, ct)); } catch { throw new Error('Wrong passphrase.'); }
+  return keysFromBytes(pt);
+}
+
+g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P };
 })(typeof window !== 'undefined' ? window : globalThis);

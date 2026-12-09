@@ -56,9 +56,10 @@ select{min-height:44px;width:auto;padding:0 10px}
 .chip.on{background:var(--ok);color:var(--bg)}.chip.inv{background:var(--y);color:var(--yk)}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--a);flex:none}
 .conv{display:flex;flex-direction:column;min-height:0}
-.conv header{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);min-height:61px}
+.conv header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 14px;border-bottom:1px solid var(--line);min-height:61px}
 .conv header .t{flex:1}.conv header small{display:block;color:var(--mute);font-size:13px}
 .back{display:none}
+#life{max-width:100%}
 .log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
 .bub{max-width:min(78%,620px);padding:8px 12px;border-radius:14px;overflow-wrap:anywhere;white-space:pre-wrap}
 .out{align-self:flex-end;background:var(--a);color:var(--ak);border-bottom-right-radius:4px}
@@ -124,6 +125,16 @@ dialog h3{margin:18px 0 6px;font-size:16px}
   </form>
 </section>
 
+<section class="center" id="vKeys" hidden>
+  <form class="panel" id="keysForm">
+    <h1>Use your keys from another device?</h1>
+    <p class="hint">Your Saved Messages hold a key transfer from another device of yours. Enter the passphrase you chose there, and this device will read all your encrypted chats too.</p>
+    <label for="keysPass">Passphrase</label><input id="keysPass" type="password" autocomplete="off">
+    <div class="row" style="margin-top:16px"><button class="pri">Use these keys</button><button type="button" id="keysNew">Make new keys instead</button></div>
+    <p class="msg" id="keysMsg" aria-live="polite"></p>
+  </form>
+</section>
+
 <div class="app" id="vApp" hidden>
   <aside class="side">
     <header><b>Prime Chat</b><button id="openSettings" aria-label="Settings">Settings</button></header>
@@ -146,8 +157,20 @@ dialog h3{margin:18px 0 6px;font-size:16px}
   <p class="hint" id="keyInfo"></p>
   <div class="row"><button id="regen">Make new keys</button></div>
   <p class="msg" id="regenMsg"></p>
-  <h3>Back up or move your private key</h3>
-  <p class="hint">This holds your two primes. Never send it to anyone; use it only to move your keys to another device of yours. Encrypted chats also depend on links stored in this browser, so after moving, start a new link with each friend.</p>
+  <h3>Add another device of yours</h3>
+  <p class="hint">Puts your keys into your Telegram Saved Messages, locked with a passphrase. Open Prime Chat on the other device, sign in, and enter the passphrase. After that, every device reads every encrypted chat: new chat secrets are shared through Saved Messages automatically, locked with your own key. Use a long passphrase: anyone who gets your Telegram account could try to guess it.</p>
+  <input id="sharePass" type="password" autocomplete="new-password" placeholder="Passphrase, at least 10 characters" aria-label="Passphrase for key transfer">
+  <div class="row" style="margin-top:8px"><button id="shareKeys">Send keys to my other devices</button><button id="dropShare">Remove key transfer</button></div>
+  <p class="msg" id="shareMsg"></p>
+  <h3>On this device</h3>
+  <div class="row" role="radiogroup" aria-label="Storage on this device">
+    <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="mode" value="remember" style="width:18px;height:18px"> Remember me</label>
+    <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="mode" value="forget" style="width:18px;height:18px"> Forget everything when I close the app</label>
+  </div>
+  <p class="hint" style="margin-top:6px">"Forget" keeps your keys, chat secrets and Telegram login only until the app or tab is closed. Next time you sign in again and get your keys back with the passphrase. Good for a borrowed computer. Your api_id stays saved either way.</p>
+  <p class="msg" id="modeMsg"></p>
+  <h3>Back up your private key by hand</h3>
+  <p class="hint">This holds your two primes. Never send it to anyone.</p>
   <div class="row"><button id="showSk">Show</button><button id="copySk">Copy</button></div>
   <div class="slab" id="skBox" hidden><small>Private key, keep secret</small><span id="skText"></span></div>
   <textarea id="skIn" rows="3" aria-label="Paste a private key backup" placeholder="Paste a backup to restore it here" style="margin-top:8px"></textarea>

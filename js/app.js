@@ -1,18 +1,40 @@
-// Prime Chat app: UI, chat state, and the Telegram transport (GramJS).
+// Prime Chat app: UI, chat state, multi-device sync, key rotation, and the Telegram transport (GramJS).
 (() => {
 'use strict';
 const P = window.PC, $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const now = () => Date.now();
+const MIN = 60e3, GRACE = 5 * MIN;
+// Only the device you are looking at does key rotation, so two of your devices don't both answer.
+const focused = () => document.visibilityState === 'visible' && document.hasFocus();
+
+// ---------- storage: "remember" uses localStorage; "forget" keeps secrets in sessionStorage ----------
+const ALWAYS = ['pc.cfg', 'pc.mode', 'pc.style'];
+const ls = (() => { try { return window.localStorage; } catch { return null; } })();
+const ss = (() => { try { return window.sessionStorage; } catch { return null; } })();
+let MODE = (ls && ls.getItem('pc.mode')) || 'remember';
+const where = k => (MODE === 'forget' && !ALWAYS.includes(k) ? ss : ls);
 const store = {
-  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
-  json(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
+  get(k) { try { return where(k).getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? where(k).removeItem(k) : where(k).setItem(k, v); } catch {} },
+  json(k, d) { try { return JSON.parse(where(k).getItem(k)) ?? d; } catch { return d; } }
 };
-const say = (id, t, cls = '') => { const e = $(id); e.textContent = t; e.className = 'msg ' + cls; };
+const SECRET_KEYS = ['pc.me', 'pc.chats', 'pc.session'];
+function setMode(m) {
+  if (m === MODE) return;
+  const vals = SECRET_KEYS.map(k => store.get(k));
+  for (const k of SECRET_KEYS) store.set(k, null);
+  MODE = m; try { ls.setItem('pc.mode', m); } catch {}
+  SECRET_KEYS.forEach((k, i) => store.set(k, vals[i]));
+}
+
+const say = (id, t, cls = '') => { const e = $(id); if (e) { e.textContent = t; e.className = 'msg ' + cls; } };
 const busy = t => { $('busy').hidden = !t; if (t) $('busyText').textContent = t; };
-const show = v => { for (const id of ['vSetup', 'vLogin', 'vApp']) $(id).hidden = id !== v; };
+const show = v => { for (const id of ['vSetup', 'vLogin', 'vKeys', 'vApp']) $(id).hidden = id !== v; };
 const hhmm = d => new Date(d * 1000).toLocaleString([], { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' });
 const COLORS = ['#2457d6', '#0f8a5f', '#b4461c', '#7b3fd0', '#0b7a8c', '#a3337a', '#5c6b12'];
+const LIFE = [[0, 'Keep keys forever'], [604800, 'Rotate keys weekly'], [86400, 'Rotate keys daily'], [3600, 'Rotate keys hourly'], [600, 'Rotate every 10 minutes']];
+const lifeName = v => { const f = LIFE.find(l => l[0] === v); return f ? f[1].replace('Rotate keys ', '').replace('Rotate every ', 'every ').replace('Keep keys forever', 'never') : v + ' s'; };
 async function copy(text, id) { try { await navigator.clipboard.writeText(text); say(id, 'Copied.', 'ok'); } catch { say(id, 'Copy was blocked. Select the text and copy it by hand.', 'bad'); } }
 
 // ---------- Telegram transport (replaceable for tests via window.PC_TRANSPORT) ----------
@@ -22,57 +44,110 @@ const RealTG = {
     const { TelegramClient, StringSession } = window.GramJS;
     const c = new TelegramClient(new StringSession(session || ''), Number(cfg.apiId), cfg.apiHash, { connectionRetries: 5, useWSS: true });
     c.setParseMode(undefined);
-    await c.start({
-      phoneNumber: () => ask('phone'),
-      phoneCode: () => ask('code'),
-      password: hint => ask('password', hint),
-      onError: e => { ask.error(e); return false; }
-    });
-    this.c = c;
-    return c.session.save();
+    await c.start({ phoneNumber: () => ask('phone'), phoneCode: () => ask('code'), password: hint => ask('password', hint), onError: e => { ask.error(e); return false; } });
+    this.c = c; return c.session.save();
   },
-  async whoami() { const u = await this.c.getMe(); return [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || 'you'; },
+  async whoami() { const u = await this.c.getMe(); return { id: String(u.id), name: [u.firstName, u.lastName].filter(Boolean).join(' ') || u.username || 'you' }; },
   async dialogs() {
     const ds = await this.c.getDialogs({ limit: 200 });
-    return ds.filter(d => d.isUser && d.entity && !d.entity.bot && !d.entity.self && !d.entity.deleted)
-      .map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity }));
+    return ds.filter(d => d.isUser && d.entity && !d.entity.bot && !d.entity.self && !d.entity.deleted).map(d => ({ id: String(d.id), title: d.title || d.name || 'Unknown', entity: d.entity }));
   },
   async history(d) { return (await this.c.getMessages(d.entity, { limit: 100 })).reverse().map(norm); },
   async send(d, text) { return norm(await this.c.sendMessage(d.entity, { message: text, parseMode: false, linkPreview: false })); },
+  async selfHistory() { return (await this.c.getMessages('me', { limit: 200 })).reverse().map(norm); },
+  async selfSend(text) { return norm(await this.c.sendMessage('me', { message: text, parseMode: false, linkPreview: false })); },
+  async selfDelete(ids) { await this.c.deleteMessages('me', ids, { revoke: true }); },
   onMessage(fn) { this.c.addEventHandler(ev => { const m = ev.message; if (m && m.chatId != null) fn(String(m.chatId), norm(m)); }, new window.GramJS.NewMessage({})); },
   async logout() { try { await this.c.invoke(new window.GramJS.Api.auth.LogOut()); } catch {} }
 };
 const TG = window.PC_TRANSPORT || RealTG;
 
 // ---------- state ----------
-// chats[cid] = { links:[{s,id,fp,t,mine}], theirN, invitedAt, pending:{n,date} }
-const S = { cfg: store.json('pc.cfg', null), me: null, chats: {}, dialogs: [], open: null, view: {}, unread: {}, style: store.get('pc.style') || 'mix', name: '' };
+// chats[cid] = { links:[{s,id,fp,t,rsa,syncId}], theirN, invitedAt, pending, life, rots:[{id,a,t}], done:[msg ids] }
+const S = { cfg: store.json('pc.cfg', null), me: null, myId: null, name: '', chats: {}, dialogs: [], open: null, view: {}, unread: {}, style: store.get('pc.style') || 'mix', selfDone: new Set(), keyshare: null, keyshares: [] };
 async function loadChats() {
   const raw = store.json('pc.chats', {});
   for (const [cid, c] of Object.entries(raw)) {
     const links = [];
-    for (const l of c.links || []) links.push(await P.makeLink(P.unb64(l.s), { t: l.t, mine: l.mine }));
-    S.chats[cid] = { links, theirN: c.theirN ? BigInt(c.theirN) : null, invitedAt: c.invitedAt || 0, pending: c.pending ? { n: BigInt(c.pending.n), date: c.pending.date } : null };
+    for (const l of c.links || []) links.push(await P.makeLink(P.unb64(l.s), { t: l.t, rsa: !!l.rsa, syncId: l.syncId || null }));
+    S.chats[cid] = { links, theirN: c.theirN ? BigInt(c.theirN) : null, invitedAt: c.invitedAt || 0, pending: c.pending ? { n: BigInt(c.pending.n), date: c.pending.date } : null, life: c.life || 0, rots: c.rots || [], done: c.done || [] };
   }
 }
 function saveChats() {
   const o = {};
-  for (const [cid, c] of Object.entries(S.chats)) o[cid] = { links: c.links.map(l => ({ s: P.b64(l.s), t: l.t, mine: l.mine })), theirN: c.theirN ? c.theirN.toString() : null, invitedAt: c.invitedAt, pending: c.pending ? { n: c.pending.n.toString(), date: c.pending.date } : null };
+  for (const [cid, c] of Object.entries(S.chats)) o[cid] = { links: c.links.map(l => ({ s: P.b64(l.s), t: l.t, rsa: l.rsa, syncId: l.syncId })), theirN: c.theirN ? c.theirN.toString() : null, invitedAt: c.invitedAt, pending: c.pending ? { n: c.pending.n.toString(), date: c.pending.date } : null, life: c.life, rots: c.rots, done: c.done.slice(-300) };
   store.set('pc.chats', JSON.stringify(o));
 }
-const chat = cid => S.chats[cid] || (S.chats[cid] = { links: [], theirN: null, invitedAt: 0, pending: null });
+const chat = cid => S.chats[cid] || (S.chats[cid] = { links: [], theirN: null, invitedAt: 0, pending: null, life: 0, rots: [], done: [] });
 const allLinks = cid => [...chat(cid).links, ...Object.entries(S.chats).filter(([k]) => k !== cid).flatMap(([, c]) => c.links)];
-const activeLink = cid => { const l = chat(cid).links; return l[l.length - 1] || null; };
-async function addLink(cid, s, mine) {
-  const L = await P.makeLink(s, { mine }), c = chat(cid);
-  if (!c.links.some(l => l.fp === L.fp)) { c.links.push(L); c.links = c.links.slice(-8); }
-  c.pending = null; saveChats(); return L;
-}
+const activeLink = cid => { const l = chat(cid).links; return l.length ? l.reduce((a, b) => (b.t >= a.t ? b : a)) : null; };
 const dlg = cid => S.dialogs.find(d => d.id === cid);
 const nameOf = cid => (dlg(cid) || {}).title || 'They';
 
+// Add a chat secret. Secrets made here are copied to your other devices through Saved Messages.
+async function addLink(cid, s, { rsa = false, fromSync = null, t = now() } = {}) {
+  const c = chat(cid), L = await P.makeLink(s, { t, rsa, syncId: fromSync });
+  const old = c.links.find(l => l.fp === L.fp);
+  if (old) { if (fromSync && !old.syncId) { old.syncId = fromSync; saveChats(); } return old; }
+  c.links.push(L); c.pending = null; saveChats();
+  if (!fromSync && S.me) {
+    try { const exp = c.life ? Math.floor(L.t / 1000) + c.life + 3600 : 0; const m = await TG.selfSend(P.syncText(S.me, cid, s, exp)); L.syncId = m.id; S.selfDone.add(m.id); saveChats(); }
+    catch (e) { console.warn('device sync failed', e); }
+  }
+  return L;
+}
+
+// ---------- Saved Messages: secrets from your other devices, and key transfers ----------
+async function handleSelf(m) {
+  if (S.selfDone.has(m.id)) return; S.selfDone.add(m.id);
+  const w = P.parseWire(m.text); if (!w) return;
+  if (w.type === 'keyshare') { S.keyshares.push(m.id); S.keyshare = { id: m.id, bytes: w.bytes }; return; }
+  if (w.type !== 'sync' || !S.me) return;
+  const o = P.syncOpen(w.bytes, S.me); if (!o) return;
+  if (o.exp && o.exp * 1000 < now()) { TG.selfDelete([m.id]).catch(() => {}); return; }
+  const had = chat(o.chatId).links.length;
+  await addLink(o.chatId, o.secret, { fromSync: m.id, t: m.date * 1000 });
+  if (!had) renderList();
+  if (S.open === o.chatId) await reprocessOpen();
+}
+async function importSelf() { try { for (const m of await TG.selfHistory()) await handleSelf(m); } catch (e) { console.warn('Saved Messages read failed', e); } }
+
+// ---------- key lifetime: rotate with Diffie-Hellman, then delete old secrets ----------
+async function sendCtrl(cid, obj, L) { const m = await TG.send(dlg(cid), await P.sealText(P.ctrlText(obj), L || activeLink(cid), 'cjk')); chat(cid).done.push(m.id); saveChats(); return m; }
+async function maybeRotate(cid, userAction) {
+  const c = chat(cid), L = activeLink(cid);
+  if (!c.life || !L || !dlg(cid) || (!userAction && !focused())) return;
+  const due = L.rsa || now() - L.t > c.life * 1000;
+  const cooldown = Math.min(c.life, 86400) * 1000;
+  if (!due || c.rots.some(r => now() - r.t < cooldown)) return;
+  const { a, A } = P.dhStart(), id = P.b64(P.rnd(6));
+  c.rots.push({ id, a: a.toString(16), t: now() }); c.rots = c.rots.filter(r => now() - r.t < 2 * 86400e3).slice(-5); saveChats();
+  try { await sendCtrl(cid, { t: 'rk1', id, A: A.toString(16) }, L); } catch (e) { console.warn('rotation not sent', e); }
+}
+function expire(cid) {
+  const c = chat(cid); if (!c.life || c.links.length < 2) return [];
+  const newest = activeLink(cid), gone = [];
+  if (now() - newest.t < GRACE) return [];
+  c.links = c.links.filter(l => { const kill = l !== newest && now() - l.t > c.life * 1000; if (kill) gone.push(l); return !kill; });
+  if (gone.length) {
+    saveChats();
+    const ids = gone.map(l => l.syncId).filter(Boolean); if (ids.length) TG.selfDelete(ids).catch(() => {});
+    const fps = new Set(gone.map(l => l.fp));
+    for (const it of (S.view[cid] || new Map()).values()) if (it && it.fp && fps.has(it.fp)) { it.kind = 'fail'; it.text = EXPIRED; it.fp = null; }
+  }
+  return gone;
+}
+const EXPIRED = '🔒 Key expired or not on this device';
+async function tick() {
+  for (const cid of Object.keys(S.chats)) {
+    if (!dlg(cid)) continue;
+    const gone = expire(cid); await maybeRotate(cid);
+    if (gone.length && S.open === cid) { renderHead(); renderLog(); }
+  }
+}
+
 // ---------- turning a Telegram message into a chat item ----------
-async function process(cid, m) {
+async function process(cid, m, live) {
   const base = { id: m.id, out: m.out, date: m.date };
   if (m.media) return { ...base, kind: 'plain', text: '(photo, sticker or file)' };
   const w = P.parseWire(m.text), c = chat(cid);
@@ -80,23 +155,59 @@ async function process(cid, m) {
   if (w.type === 'invite') {
     if (m.out) { c.invitedAt = Math.max(c.invitedAt, m.date); saveChats(); return { ...base, kind: 'sys', text: 'You sent an encrypted-chat invite' }; }
     c.theirN = w.n;
-    const linkedAfter = c.links.some(l => l.t / 1000 >= m.date);
-    if (!linkedAfter && (!c.pending || c.pending.date <= m.date)) c.pending = { n: w.n, date: m.date };
-    saveChats();
-    return { ...base, kind: 'sys', text: nameOf(cid) + ' sent an encrypted-chat invite' };
+    if (!c.links.some(l => l.t / 1000 >= m.date) && (!c.pending || c.pending.date <= m.date)) c.pending = { n: w.n, date: m.date };
+    saveChats(); return { ...base, kind: 'sys', text: nameOf(cid) + ' sent an encrypted-chat invite' };
   }
   if (w.type === 'accept') {
     if (m.out) { if (c.pending && c.pending.date <= m.date) { c.pending = null; saveChats(); } return { ...base, kind: 'sys', text: 'You accepted. Encrypted chat started.' }; }
     const s = S.me && P.rsaDec(w.enc, S.me);
-    if (!s) return { ...base, kind: 'sys', text: nameOf(cid) + ' accepted an invite made with an older key. Send a new invite.' };
-    c.theirN = w.n; const L = await addLink(cid, s, true);
+    if (!s) return { ...base, kind: 'sys', text: nameOf(cid) + ' accepted an invite this device can\'t open: it was made with other keys. If you changed keys, send a new invite.' };
+    c.theirN = w.n;
+    if (c.life && now() / 1000 - m.date > c.life) return { ...base, kind: 'sys', text: nameOf(cid) + ' accepted. That first key has since expired.' };
+    const L = await addLink(cid, s, { rsa: true, t: m.date * 1000 });
     return { ...base, kind: 'sys', text: nameOf(cid) + ' accepted. Encrypted chat started, secret ' + L.fp };
   }
+  if (w.type === 'sync' || w.type === 'keyshare') return null;
   if (w.type === 'msg') {
     const r = await P.unseal(w.bytes, allLinks(cid));
-    return r ? { ...base, kind: 'text', text: r.text, st: w.st } : { ...base, kind: 'fail', text: 'Encrypted message this device can\'t open. It was made with a link stored somewhere else.' };
+    if (!r) return { ...base, kind: 'fail', text: EXPIRED };
+    const o = P.ctrlParse(r.text);
+    if (!o) return { ...base, kind: 'text', text: r.text, st: w.st, fp: r.link.fp };
+    return control(cid, m, o, r.link, live);
   }
   return { ...base, kind: 'sys', text: 'A Prime Chat ' + ({ pk: 'public key', sk: 'private key backup', link: 'link code' }[w.type] || 'item') + ' was posted here.' };
+}
+async function control(cid, m, o, viaLink) {
+  const c = chat(cid), base = { id: m.id, out: m.out, date: m.date }, fresh = now() / 1000 - m.date < 2 * 86400;
+  if (o.t === 'life') {
+    if (typeof o.v === 'number') { c.life = o.v; saveChats(); }
+    return { ...base, kind: 'sys', text: (m.out ? 'You' : nameOf(cid)) + (o.v ? ' set keys to rotate ' + lifeName(o.v) : ' set keys to be kept forever') };
+  }
+  if (o.t === 'rk1') {
+    if (!m.out && fresh && !c.done.includes(m.id) && focused()) {
+      c.done.push(m.id);
+      // Both sides started a rotation at once: the lower Telegram user id wins, the other side answers.
+      const mine = c.rots.filter(r => now() - r.t < Math.min(c.life || 86400, 86400) * 1000);
+      if (mine.length && BigInt(S.myId) < BigInt(cid)) { saveChats(); return null; }
+      if (mine.length) c.rots = c.rots.filter(r => !mine.includes(r));
+      saveChats();
+      try {
+        const { a, A } = P.dhStart(), s = await P.dhFinish(a, BigInt('0x' + o.A));
+        await sendCtrl(cid, { t: 'rk2', id: o.id, B: A.toString(16) }, viaLink);
+        await addLink(cid, s);
+      } catch (e) { console.warn('rotation answer failed', e); }
+    }
+    return null;
+  }
+  if (o.t === 'rk2') {
+    if (!m.out && !c.done.includes(m.id)) {
+      const r = c.rots.find(x => x.id === o.id);
+      c.done.push(m.id); saveChats();
+      if (r) { try { await addLink(cid, await P.dhFinish(BigInt('0x' + r.a), BigInt('0x' + o.B))); } catch (e) { console.warn(e); } }
+    }
+    return { ...base, kind: 'sys', text: '🔄 Keys rotated' };
+  }
+  return null;
 }
 
 // ---------- rendering ----------
@@ -117,13 +228,15 @@ function renderList() {
 }
 function renderHead() {
   const cid = S.open; if (!cid) return;
-  const L = activeLink(cid);
-  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${L ? 'Encrypted · secret <span class="mono">' + esc(L.fp) + '</span>' : 'Not encrypted yet'}</small></div>${L ? '<button id="relink">New link</button>' : ''}`;
+  const L = activeLink(cid), c = chat(cid);
+  const lifeSel = L ? `<select id="life" aria-label="Key lifetime">${LIFE.map(([v, n]) => `<option value="${v}"${v === c.life ? ' selected' : ''}>${n}</option>`).join('')}</select>` : '';
+  $('convHead').innerHTML = `<button class="back" id="back" aria-label="Back to chats">←</button><div class="t"><b>${esc(nameOf(cid))}</b><small>${L ? 'Encrypted · secret <span class="mono">' + esc(L.fp) + '</span>' + (c.life ? ' · rotates ' + esc(lifeName(c.life)) : '') : 'Not encrypted yet'}</small></div>${lifeSel}${L ? '<button id="relink">New link</button>' : ''}`;
   $('back').onclick = () => { $('vApp').classList.remove('chatopen'); S.open = null; renderList(); };
   if ($('relink')) $('relink').onclick = () => invite(true);
+  if ($('life')) $('life').onchange = e => setLife(Number(e.target.value));
 }
 function renderLog() {
-  const cid = S.open, items = [...(S.view[cid] || new Map()).values()].sort((a, b) => a.date - b.date || a.id - b.id);
+  const cid = S.open, items = [...(S.view[cid] || new Map()).values()].filter(Boolean).sort((a, b) => a.date - b.date || a.id - b.id);
   const el = $('log'), atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   el.innerHTML = items.length ? items.map(it => {
     if (it.kind === 'sys') return `<div class="sys">${esc(it.text)} · ${hhmm(it.date)}</div>`;
@@ -143,10 +256,11 @@ function renderBar() {
   }
   if (!activeLink(cid)) {
     bar.innerHTML = c.invitedAt
-      ? `<p class="hint" style="margin:0 0 8px">Invite sent. Waiting for ${esc(nameOf(cid))} to open Prime Chat and accept. Both of you need to be in this chat.</p><div class="row"><button id="inv">Send invite again</button></div><p class="msg" id="barMsg"></p>`
+      ? `<p class="hint" style="margin:0 0 8px">Invite sent. Waiting for ${esc(nameOf(cid))} to open Prime Chat and accept.</p><div class="row"><button id="inv">Send invite again</button></div><p class="msg" id="barMsg"></p>`
       : `<p class="hint" style="margin:0 0 8px">This sends an invite message into your Telegram chat with ${esc(nameOf(cid))}. When they accept in their own Prime Chat, everything after is encrypted automatically.</p><div class="row"><button class="pri" id="inv">Start encrypted chat</button></div><p class="msg" id="barMsg"></p>`;
     $('inv').onclick = () => invite(false); return;
   }
+  if (document.getElementById('compose')) return;
   bar.innerHTML = `<div class="opts"><span>Messages are encrypted before they reach Telegram.</span><label class="row" style="gap:6px">Style <select id="style">${styleOpts()}</select></label></div>
     <form class="compose" id="compose"><textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="pri">Send</button></form><p class="msg" id="barMsg"></p>`;
   $('style').onchange = e => { S.style = e.target.value; store.set('pc.style', S.style); };
@@ -159,55 +273,70 @@ function renderBar() {
 const renderAll = () => { renderList(); if (S.open) { renderHead(); renderLog(); renderBar(); } };
 
 // ---------- actions ----------
+let lastHistory = {};
+async function reprocessOpen() {
+  const cid = S.open; if (!cid || !lastHistory[cid]) return;
+  const v = new Map(); for (const m of lastHistory[cid]) v.set(m.id, await process(cid, m, false));
+  for (const [id, it] of S.view[cid] || []) if (!v.has(id)) v.set(id, it);
+  S.view[cid] = v; renderAll();
+}
 async function openChat(cid) {
   S.open = cid; S.unread[cid] = 0; $('vApp').classList.add('chatopen');
-  renderList(); renderHead(); $('log').innerHTML = '<div class="empty">Loading messages…</div>'; $('bar').hidden = true;
+  renderList(); renderHead(); $('log').innerHTML = '<div class="empty">Loading messages…</div>'; $('bar').hidden = true; $('bar').innerHTML = '';
   try {
-    const ms = await TG.history(dlg(cid)), v = new Map();
-    for (const m of ms) v.set(m.id, await process(cid, m));
+    const ms = await TG.history(dlg(cid)); lastHistory[cid] = ms;
+    const v = new Map(); for (const m of ms) v.set(m.id, await process(cid, m, false));
     if (S.open !== cid) return;
-    S.view[cid] = v; renderAll();
+    S.view[cid] = v; renderAll(); maybeRotate(cid);
   } catch (e) { $('log').innerHTML = `<div class="empty">Couldn't load this chat: ${esc(e.message)}</div>`; }
 }
-async function put(cid, item) { (S.view[cid] || (S.view[cid] = new Map())).set(item.id, item); }
+const put = (cid, item) => { if (item) (S.view[cid] || (S.view[cid] = new Map())).set(item.id, item); };
 async function sendRaw(cid, text) {
   if (text.length > 4096) throw new Error('Too long for one Telegram message. Shorten it, or pick a denser style such as Chinese or Korean.');
   return TG.send(dlg(cid), text);
 }
+let armed = '';
 async function invite(again) {
-  const cid = S.open; if (again && !confirm2('relink')) return;
-  try { const m = await sendRaw(cid, P.inviteText(S.me, S.style)); chat(cid).invitedAt = m.date; saveChats(); await put(cid, await process(cid, m)); renderAll(); }
+  const cid = S.open;
+  if (again) { if (armed !== 'relink') { armed = 'relink'; say('barMsg', 'A new link replaces the current secret for new messages. Press "New link" again to send a fresh invite.', 'bad'); setTimeout(() => { armed = ''; }, 6000); return; } armed = ''; }
+  try { const m = await sendRaw(cid, P.inviteText(S.me, S.style)); put(cid, await process(cid, m)); renderAll(); }
   catch (e) { say('barMsg', e.message, 'bad'); }
 }
-let armed = '';
-function confirm2(what) { if (armed === what) { armed = ''; return true; } armed = what; say('barMsg', 'A new link replaces the current secret for new messages. Press "New link" again to send a fresh invite.', 'bad'); setTimeout(() => { if (armed === what) armed = ''; }, 6000); return false; }
 async function accept() {
   const cid = S.open, c = chat(cid); if (!c.pending) return;
   try {
     const s = P.rnd(32), m = await sendRaw(cid, P.acceptText(S.me, c.pending.n, s, S.style));
-    const L = await addLink(cid, s, true);
-    await put(cid, { id: m.id, out: true, date: m.date, kind: 'sys', text: 'You accepted. Encrypted chat started, secret ' + L.fp });
-    renderAll();
+    const L = await addLink(cid, s, { rsa: true });
+    put(cid, { id: m.id, out: true, date: m.date, kind: 'sys', text: 'You accepted. Encrypted chat started, secret ' + L.fp });
+    renderAll(); maybeRotate(cid);
   } catch (e) { say('barMsg', e.message, 'bad'); }
 }
+async function setLife(v) {
+  const cid = S.open, c = chat(cid); c.life = v; saveChats();
+  try { const m = await sendCtrl(cid, { t: 'life', v }); put(cid, { id: m.id, out: true, date: m.date, kind: 'sys', text: v ? 'You set keys to rotate ' + lifeName(v) : 'You set keys to be kept forever' }); } catch (e) { say('barMsg', e.message, 'bad'); }
+  renderHead(); renderLog(); maybeRotate(cid);
+}
 async function send() {
-  const cid = S.open, t = $('text'), text = t.value, L = activeLink(cid);
-  if (!text.trim() || !L) return;
+  const cid = S.open, t = $('text'), text = t.value;
+  if (!text.trim() || !activeLink(cid)) return;
   t.disabled = true;
   try {
-    const m = await sendRaw(cid, await P.sealText(text, L, S.style));
-    await put(cid, { id: m.id, out: true, date: m.date, kind: 'text', text, st: S.style });
-    t.value = ''; t.style.height = 'auto'; renderLog(); say('barMsg', '');
+    await maybeRotate(cid, true);
+    const L = activeLink(cid), m = await sendRaw(cid, await P.sealText(text, L, S.style));
+    put(cid, { id: m.id, out: true, date: m.date, kind: 'text', text, st: S.style, fp: L.fp });
+    t.value = ''; t.style.height = 'auto'; renderHead(); renderLog(); say('barMsg', '');
   } catch (e) { say('barMsg', 'Not sent: ' + e.message, 'bad'); }
   t.disabled = false; t.focus();
 }
 async function incoming(cid, m) {
+  if (cid === S.myId) { await handleSelf(m); return; }
   if (S.view[cid] && S.view[cid].has(m.id)) return;
   if (!dlg(cid)) { try { S.dialogs = await TG.dialogs(); } catch {} if (!dlg(cid)) return; }
-  const it = await process(cid, m);
-  if (S.view[cid]) await put(cid, it);
-  if (S.open === cid) { renderHead(); renderLog(); if (it.kind === 'sys') renderBar(); }
-  else if (!m.out) S.unread[cid] = (S.unread[cid] || 0) + 1;
+  if (lastHistory[cid]) lastHistory[cid].push(m);
+  const it = await process(cid, m, true);
+  if (S.view[cid]) put(cid, it);
+  if (S.open === cid) { renderHead(); renderLog(); if (!it || it.kind === 'sys') renderBar(); }
+  else if (!m.out && it) S.unread[cid] = (S.unread[cid] || 0) + 1;
   renderList();
 }
 
@@ -216,6 +345,7 @@ async function renderSettings() {
   $('acct').textContent = S.name ? 'Signed in to Telegram as ' + S.name + '.' : '';
   $('keyInfo').innerHTML = S.me ? `${P.bitlen(S.me.n)}-bit key · fingerprint <span class="mono">${esc(await P.fpKey(S.me.n))}</span>` : 'No keys yet.';
   $('skBox').hidden = true;
+  for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === MODE;
 }
 const skOut = () => P.encodeAs(P.skBytes(S.me), 'asc', [2, 3]);
 function wireSettings() {
@@ -224,20 +354,47 @@ function wireSettings() {
   $('showSk').onclick = () => { $('skText').textContent = skOut(); $('skBox').hidden = !$('skBox').hidden; };
   $('copySk').onclick = () => copy(skOut(), 'skMsg');
   $('restore').onclick = async () => {
-    try { const d = P.decodeAny($('skIn').value); if (d.kind !== 'sk') throw new Error('That is not a private key backup.'); S.me = P.keysFromBytes(d.bytes); store.set('pc.me', P.b64(P.skBytes(S.me))); $('skIn').value = ''; await renderSettings(); say('skMsg', 'Keys restored.', 'ok'); }
+    try { const d = P.decodeAny($('skIn').value); if (d.kind !== 'sk') throw new Error('That is not a private key backup.'); S.me = P.keysFromBytes(d.bytes); store.set('pc.me', P.b64(P.skBytes(S.me))); $('skIn').value = ''; await renderSettings(); await importSelf(); say('skMsg', 'Keys restored.', 'ok'); }
     catch (e) { say('skMsg', e.message, 'bad'); }
   };
+  $('shareKeys').onclick = async () => {
+    const p = $('sharePass').value;
+    if (p.length < 10) return say('shareMsg', 'Use at least 10 characters. A few random words works well.', 'bad');
+    say('shareMsg', 'Locking your keys…');
+    try {
+      const old = S.keyshares.slice();
+      const m = await TG.selfSend(await P.keyshareText(S.me, p)); S.selfDone.add(m.id); $('sharePass').value = '';
+      if (old.length) TG.selfDelete(old).catch(() => {});
+      S.keyshares = [m.id]; S.keyshare = null;
+      await resyncAll(false);
+      say('shareMsg', 'Done. Open Prime Chat on the other device, sign in and enter the passphrase. The locked keys stay in Saved Messages until you remove them, so devices set to "forget" can get them back.', 'ok');
+    } catch (e) { say('shareMsg', e.message, 'bad'); }
+  };
+  $('dropShare').onclick = async () => {
+    if (!S.keyshares.length) return say('shareMsg', 'There is no key transfer in your Saved Messages.', 'ok');
+    try { await TG.selfDelete(S.keyshares); S.keyshares = []; S.keyshare = null; say('shareMsg', 'Removed the key transfer from Saved Messages.', 'ok'); } catch (e) { say('shareMsg', e.message, 'bad'); }
+  };
+  for (const r of document.querySelectorAll('input[name=mode]')) r.onchange = () => { setMode(r.value); say('modeMsg', r.value === 'forget' ? 'From now on this device forgets your keys and login when the app closes. Set up another device first, so you can get your keys back.' : 'This device will remember you.', r.value === 'forget' ? 'bad' : 'ok'); };
   let sure = false;
   $('regen').onclick = async () => {
-    if (!sure) { sure = true; say('regenMsg', 'Existing encrypted chats keep working. Invites you sent but nobody accepted yet will stop working. Press again to confirm.', 'bad'); return; }
-    sure = false; $('settings').close(); await makeKeys(); await renderSettings(); $('settings').showModal(); say('regenMsg', 'New keys ready.', 'ok');
+    if (!sure) { sure = true; say('regenMsg', 'Existing encrypted chats keep working. Invites you sent but nobody accepted yet will stop working, and your other devices need the new keys. Press again to confirm.', 'bad'); return; }
+    sure = false; $('settings').close(); await makeKeys(); await resyncAll(true); await renderSettings(); $('settings').showModal(); say('regenMsg', 'New keys ready.', 'ok');
   };
   $('logout').onclick = async () => { busy('Signing out…'); await TG.logout(); store.set('pc.session', null); location.reload(); };
   let wipeSure = false;
   $('wipe').onclick = () => {
-    if (!wipeSure) { wipeSure = true; say('acctMsg', 'This deletes your keys, links, API ID and login from this browser. Encrypted chats can no longer be read here. Press again to confirm.', 'bad'); return; }
-    for (const k of ['pc.cfg', 'pc.me', 'pc.chats', 'pc.session', 'pc.style']) store.set(k, null); location.reload();
+    if (!wipeSure) { wipeSure = true; say('acctMsg', 'This deletes your keys, chat secrets, API ID and login from this device. Press again to confirm.', 'bad'); return; }
+    for (const k of ['pc.cfg', 'pc.me', 'pc.chats', 'pc.session', 'pc.style', 'pc.mode']) { try { ls.removeItem(k); ss.removeItem(k); } catch {} }
+    location.reload();
   };
+}
+// Post any secrets that are not yet in Saved Messages (for example after a key transfer or new keys).
+async function resyncAll(force) {
+  for (const [cid, c] of Object.entries(S.chats)) for (const L of c.links) {
+    if (L.syncId && !force) continue;
+    try { const exp = c.life ? Math.floor(L.t / 1000) + c.life + 3600 : 0; const m = await TG.selfSend(P.syncText(S.me, cid, L.s, exp)); if (L.syncId) TG.selfDelete([L.syncId]).catch(() => {}); L.syncId = m.id; S.selfDone.add(m.id); } catch (e) { console.warn(e); }
+  }
+  saveChats();
 }
 
 // ---------- startup ----------
@@ -257,17 +414,32 @@ function ask(kind, hint) {
   return new Promise(res => { answer = v => { busy('Talking to Telegram…'); res(v); }; });
 }
 ask.error = e => { busy(''); show('vLogin'); say('loginMsg', e.message || String(e), 'bad'); };
+function chooseKeys() {
+  show('vKeys'); busy(''); $('keysPass').focus();
+  return new Promise(res => {
+    $('keysForm').onsubmit = async e => {
+      e.preventDefault(); say('keysMsg', 'Unlocking…');
+      try { S.me = await P.keyshareOpen(S.keyshare.bytes, $('keysPass').value); store.set('pc.me', P.b64(P.skBytes(S.me))); res(); }
+      catch (err) { say('keysMsg', err.message, 'bad'); }
+    };
+    $('keysNew').onclick = async () => { await makeKeys(); res(); };
+  });
+}
 async function connect() {
   busy('Connecting to Telegram…');
   try {
     const session = await TG.connect(S.cfg, store.get('pc.session'), ask);
     store.set('pc.session', session);
-    S.name = await TG.whoami();
+    const me = await TG.whoami(); S.name = me.name; S.myId = me.id;
+    busy('Reading your Saved Messages…');
+    await importSelf();
+    if (!S.me) { if (S.keyshare) await chooseKeys(); else await makeKeys(); busy('Syncing chats from your other devices…'); S.selfDone.clear(); await importSelf(); }
     S.dialogs = await TG.dialogs();
     TG.onMessage((cid, m) => incoming(cid, m).catch(console.error));
     show('vApp'); busy(''); renderList();
+    await tick(); setInterval(() => tick().catch(console.error), 30000);
   } catch (e) {
-    busy(''); show('vSetup'); say('setupMsg', 'Could not connect: ' + (e.message || e) + '. Check the api_id and api_hash.', 'bad');
+    console.error(e); busy(''); show('vSetup'); say('setupMsg', 'Could not connect: ' + (e.message || e) + '. Check the api_id and api_hash.', 'bad');
   }
 }
 $('setupForm').onsubmit = e => {
@@ -279,6 +451,8 @@ $('setupForm').onsubmit = e => {
 $('loginForm').onsubmit = e => { e.preventDefault(); const v = $('loginIn').value.trim(); if (!v || !answer) return; say('loginMsg', ''); $('loginBtn').disabled = true; const a = answer; answer = null; a(v); };
 $('list').onclick = e => { const b = e.target.closest('.item'); if (b) openChat(b.dataset.id); };
 $('search').oninput = renderList;
+// Coming back to the app: answer rotations that arrived while it was in the background.
+window.addEventListener('focus', () => { if (S.myId) { tick().catch(console.error); if (S.open) reprocessOpen().catch(console.error); } });
 wireSettings();
 
 async function start() {
@@ -286,9 +460,8 @@ async function start() {
   await loadChats();
   try { const s = store.get('pc.me'); if (s) S.me = P.keysFromBytes(P.unb64(s)); } catch { S.me = null; }
   if (!S.cfg) { show('vSetup'); return; }
-  if (!S.me) await makeKeys();
   await connect();
 }
-window.PCApp = { S, incoming };
+window.PCApp = { S, incoming, tick, chat };
 start();
 })();
