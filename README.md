@@ -82,7 +82,7 @@ still in the history). Best for small groups, up to around 30 people.
 Press 📷 next to the message box, paste a photo, or drag one into the chat. Prime Chat redraws it
 first, which removes hidden metadata such as GPS location and camera details and limits it to
 2560 px. It is then encrypted with its own random key (AES-256-GCM) and sent as a plain file with a
-random name and no extension. The photo's key travels in the file's caption, sealed with the chat
+random name and no extension. The photo's key travels in the file's caption, in your chosen style, sealed with the chat
 secret. Telegram, and anyone without Prime Chat, only sees a meaningless file. Photos under 5 MB
 load by themselves; tap one to see it full size. When a chat secret expires, its photos can't be
 opened anymore either.

@@ -126,7 +126,10 @@ async function handleSelf(m) {
 async function importSelf() { try { for (const m of await TG.selfHistory()) await handleSelf(m); } catch (e) { console.warn('Saved Messages read failed', e); } }
 
 // ---------- key lifetime: rotate with Diffie-Hellman, then delete old secrets ----------
-async function sendCtrl(cid, obj, L) { const m = await TG.send(dlg(cid), await P.sealText(P.ctrlText(obj), L || activeLink(cid), 'cjk')); chat(cid).done.push(m.id); saveChats(); return m; }
+// Use the chosen output style, unless the result would be too long for Telegram; then the shortest (Chinese).
+async function sealStyled(text, L, limit) { const t = await P.sealText(text, L, S.style); return t.length <= limit ? t : P.sealText(text, L, 'cjk'); }
+function gkeyStyled(members, secret) { const ts = P.gkeyTexts(members, secret, S.style); return ts.every(t => t.length <= 4096) ? ts : P.gkeyTexts(members, secret, 'cjk', 15); }
+async function sendCtrl(cid, obj, L) { const m = await TG.send(dlg(cid), await sealStyled(P.ctrlText(obj), L || activeLink(cid), 4096)); chat(cid).done.push(m.id); saveChats(); return m; }
 async function maybeRotate(cid, userAction) {
   const c = chat(cid), L = activeLink(cid);
   if (!c.life || !L || !dlg(cid) || (!userAction && !focused())) return;
@@ -275,7 +278,7 @@ async function groupMsg(cid, m, w, base) {
 }
 const memberList = (cid, ids) => { const c = chat(cid); return (ids || Object.keys(c.members)).filter(id => c.members[id]).map(id => ({ id, n: BigInt('0x' + c.members[id]) })); };
 async function sendGroupKey(cid, secret, ids) {
-  for (const t of P.gkeyTexts(memberList(cid, ids), secret, 'cjk')) { const m = await sendRaw(cid, t); put(cid, await process(cid, { ...m, from: S.myId })); }
+  for (const t of gkeyStyled(memberList(cid, ids), secret)) { const m = await sendRaw(cid, t); put(cid, await process(cid, { ...m, from: S.myId })); }
 }
 async function handOut(cid, ids) {
   const L = activeLink(cid); if (!L) return;
@@ -387,7 +390,7 @@ async function sendPhotos(files) {
       const L = activeLink(cid), img = await prepImage(file), { key, blob } = await P.encryptFile(img.bytes);
       const meta = { t: 'img', k: P.b64(key), m: img.type, w: img.w, h: img.h, s: img.bytes.length };
       say('barMsg', 'Sending photo…');
-      const m = await TG.sendFile(dlg(cid), blob, await P.sealText(P.ctrlText(meta), L, 'cjk'));
+      const m = await TG.sendFile(dlg(cid), blob, await sealStyled(P.ctrlText(meta), L, 1024));
       IMG.set(cid + ':' + m.id, img.url);
       put(cid, { id: m.id, out: true, date: m.date, kind: 'img', meta, fp: L.fp, msg: m, state: 'ready', src: img.url });
       renderLog(); say('barMsg', '');
@@ -590,7 +593,7 @@ async function afterKeyChange(gotFromOtherDevice) {
   for (const [cid, c] of Object.entries(S.chats)) {
     if (!isGroup(cid) || !c.links.length) continue;
     if (c.members[S.myId] === S.me.n.toString(16)) continue;
-    try { const m = await sendRaw(cid, P.gjoinText(S.me, 'cjk')); put(cid, await process(cid, { ...m, from: S.myId })); } catch (e) { console.warn('re-announce failed', e); }
+    try { const m = await sendRaw(cid, P.gjoinText(S.me, S.style)); put(cid, await process(cid, { ...m, from: S.myId })); } catch (e) { console.warn('re-announce failed', e); }
   }
 }
 // Post any secrets that are not yet in Saved Messages (for example after a key transfer or new keys).
