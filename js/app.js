@@ -39,7 +39,7 @@ async function copy(text, id) { try { await navigator.clipboard.writeText(text);
 
 // ---------- Telegram transport (replaceable for tests via window.PC_TRANSPORT) ----------
 const uname = u => u ? ([u.firstName, u.lastName].filter(Boolean).join(' ') || u.title || u.username || '') : '';
-const norm = m => ({ id: m.id, out: !!m.out, text: m.message || '', media: !!m.media && !m.message, date: m.date, from: m.senderId != null ? String(m.senderId) : null, fromName: uname(m.sender) });
+const norm = m => ({ id: m.id, out: !!m.out, text: m.message || '', media: !!m.media && !m.message, date: m.date, from: m.senderId != null ? String(m.senderId) : null, fromName: uname(m.sender), raw: m });
 const RealTG = {
   async connect(cfg, session, ask) {
     const { TelegramClient, StringSession } = window.GramJS;
@@ -56,6 +56,13 @@ const RealTG = {
   },
   async history(d) { return (await this.c.getMessages(d.entity, { limit: 100 })).reverse().map(norm); },
   async send(d, text) { return norm(await this.c.sendMessage(d.entity, { message: text, parseMode: false, linkPreview: false })); },
+  // Encrypted photos go up as a plain file with a random name and no extension.
+  async sendFile(d, bytes, caption) {
+    const { CustomFile, Buffer } = window.GramJS;
+    const f = new CustomFile(P.fileName(), bytes.length, '', Buffer.from(bytes));
+    return norm(await this.c.sendFile(d.entity, { file: f, caption, forceDocument: true, parseMode: false }));
+  },
+  async download(d, m) { return new Uint8Array(await this.c.downloadMedia(m.raw)); },
   async participants(d) { return (await this.c.getParticipants(d.entity, { limit: 500 })).map(u => String(u.id)); },
   async selfHistory() { return (await this.c.getMessages('me', { limit: 200 })).reverse().map(norm); },
   async selfSend(text) { return norm(await this.c.sendMessage('me', { message: text, parseMode: false, linkPreview: false })); },
@@ -140,7 +147,10 @@ function expire(cid) {
     saveChats();
     const ids = gone.map(l => l.syncId).filter(Boolean); if (ids.length) TG.selfDelete(ids).catch(() => {});
     const fps = new Set(gone.map(l => l.fp));
-    for (const it of (S.view[cid] || new Map()).values()) if (it && it.fp && fps.has(it.fp)) { it.kind = 'fail'; it.text = EXPIRED; it.fp = null; }
+    for (const it of (S.view[cid] || new Map()).values()) if (it && it.fp && fps.has(it.fp)) {
+      if (it.kind === 'img') { const k = cid + ':' + it.id; if (IMG.has(k)) { URL.revokeObjectURL(IMG.get(k)); IMG.delete(k); } it.src = null; }
+      it.kind = 'fail'; it.text = EXPIRED; it.fp = null;
+    }
   }
   return gone;
 }
@@ -205,6 +215,7 @@ async function process(cid, m, live) {
 }
 async function control(cid, m, o, viaLink) {
   const c = chat(cid), base = { id: m.id, out: m.out, date: m.date }, fresh = now() / 1000 - m.date < 2 * 86400;
+  if (o.t === 'img') { const key = cid + ':' + m.id; return { ...base, kind: 'img', meta: o, fp: viaLink.fp, msg: m, state: IMG.has(key) ? 'ready' : 'idle', src: IMG.get(key) || null }; }
   if (o.t === 'life') {
     if (typeof o.v === 'number') { c.life = o.v; saveChats(); }
     return { ...base, kind: 'sys', text: (m.out ? 'You' : nameOf(cid)) + (o.v ? ' set keys to rotate ' + lifeName(o.v) : ' set keys to be kept forever') };
@@ -241,6 +252,7 @@ async function groupMsg(cid, m, w, base) {
   const c = chat(cid), from = m.out ? S.myId : m.from;
   if (w.type === 'gjoin') {
     const first = !Object.keys(c.members).some(k => k !== from) && !c.links.some(l => l.t / 1000 < m.date - 5);
+    const updated = from && c.members[from] && c.members[from] !== w.n.toString(16) && c.links.length;
     if (from) c.members[from] = w.n.toString(16);
     if (m.out) { c.joinedAt = Math.max(c.joinedAt, m.date); c.offer = null; }
     else {
@@ -248,7 +260,7 @@ async function groupMsg(cid, m, w, base) {
       if (c.links.length && !(c.keyed[from] >= m.date)) { c.wait[from] = m.date; if (c.keyOwner === S.myId) handOut(cid, [from]).catch(console.warn); }
     }
     saveChats();
-    return { ...base, kind: 'sys', text: who(from) + (first ? ' started an encrypted group' : ' joined the encrypted group') };
+    return { ...base, kind: 'sys', text: who(from) + (updated ? (from === S.myId ? ' updated your keys' : ' updated their keys') : first ? ' started an encrypted group' : ' joined the encrypted group') };
   }
   // gkey: find our own entry and open it with our private key
   for (const e of w.entries) { c.keyed[e.id] = Math.max(c.keyed[e.id] || 0, m.date); if (c.wait[e.id] && c.wait[e.id] <= m.date) delete c.wait[e.id]; }
@@ -256,7 +268,7 @@ async function groupMsg(cid, m, w, base) {
   let text = names.length === 1 && !mine ? names[0] + ' got the group key' : '🔄 Group key updated';
   if (mine) {
     const s = S.me && P.rsaDec(mine.enc, S.me);
-    if (s) { const had = c.links.length; await addLink(cid, s, { t: m.date * 1000 }); c.keyOwner = from; c.offer = null; if (!had) text = 'You\'re in: the group is now encrypted for you'; }
+    if (s) { const had = c.links.length; await addLink(cid, s, { t: m.date * 1000 }); c.keyOwner = from; c.offer = null; if (!had) text = 'You\'re in: the group is now encrypted for you'; else if (w.entries.length === 1) text = 'You got the group key for your new keys'; }
     else text = 'A group key arrived for other keys of yours. If you changed keys, press Join again.';
   }
   saveChats(); return { ...base, kind: 'sys', text };
@@ -328,10 +340,59 @@ function renderLog() {
     const cls = (it.out ? 'out' : 'in') + (it.kind === 'plain' ? ' plain' : '') + (it.kind === 'fail' ? ' fail' : '');
     const meta = it.kind === 'text' ? '🔒 ' + hhmm(it.date) : it.kind === 'plain' ? 'not encrypted · ' + hhmm(it.date) : hhmm(it.date);
     const name = isGroup(cid) && !it.out && it.who ? `<b class="who">${esc(who(it.who))}</b>` : '';
+    if (it.kind === 'img') {
+      const kb = it.meta.s > 1048576 ? (it.meta.s / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(it.meta.s / 1024)) + ' KB';
+      const ratio = it.meta.w && it.meta.h ? `aspect-ratio:${it.meta.w}/${it.meta.h}` : '';
+      const body = it.state === 'ready' ? `<img class="photo" src="${esc(it.src)}" alt="Photo" style="${ratio}">`
+        : it.state === 'loading' ? `<span class="photo wait" style="${ratio}">Decrypting photo…</span>`
+        : `<button class="loadimg" data-id="${esc(it.id)}">🖼 Photo · ${kb}${it.state === 'error' ? ' · failed, try again' : ' · Load'}</button>`;
+      return `<div class="bub ${cls} pic">${name}${body}<span class="meta">🔒 ${hhmm(it.date)}</span></div>`;
+    }
     return `<div class="bub ${cls}">${name}${esc(it.text)}<span class="meta">${meta}</span></div>`;
   }).join('') : '<div class="empty">No messages yet.</div>';
   if (atBottom || el.dataset.cid !== cid) el.scrollTop = el.scrollHeight;
   el.dataset.cid = cid;
+  for (const it of items) if (it.kind === 'img' && it.state === 'idle' && it.meta.s < 5 * 1048576) loadImg(cid, it);
+}
+
+// ---------- photos ----------
+const IMG = new Map();
+async function loadImg(cid, it) {
+  if (it.state === 'loading' || it.state === 'ready') return;
+  it.state = 'loading'; if (S.open === cid) renderLog();
+  try {
+    const blob = await TG.download(dlg(cid), it.msg);
+    const bytes = await P.decryptFile(blob, P.unb64(it.meta.k));
+    const url = URL.createObjectURL(new Blob([bytes], { type: /^image\/(jpeg|png)$/.test(it.meta.m) ? it.meta.m : 'image/jpeg' }));
+    IMG.set(cid + ':' + it.id, url); it.src = url; it.state = 'ready';
+  } catch (e) { console.warn('photo failed', e); it.state = 'error'; }
+  if (S.open === cid) renderLog();
+}
+// Redraw the photo: removes hidden metadata (location, camera) and caps the size.
+async function prepImage(file) {
+  const bmp = await createImageBitmap(file);
+  const sc = Math.min(1, 2560 / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * sc), h = Math.round(bmp.height * sc);
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h; cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
+  const type = /png|gif|webp/.test(file.type) ? 'image/png' : 'image/jpeg';
+  const blob = await new Promise((res, rej) => cv.toBlob(b => (b ? res(b) : rej(new Error('could not read this image'))), type, 0.88));
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), type, w, h, url: URL.createObjectURL(blob) };
+}
+async function sendPhotos(files) {
+  const cid = S.open; if (!cid || !activeLink(cid)) return;
+  for (const file of files) {
+    if (!/^image\//.test(file.type)) { say('barMsg', 'Only photos can be sent for now.', 'bad'); continue; }
+    say('barMsg', 'Encrypting photo…');
+    try {
+      await maybeRotate(cid, true);
+      const L = activeLink(cid), img = await prepImage(file), { key, blob } = await P.encryptFile(img.bytes);
+      const meta = { t: 'img', k: P.b64(key), m: img.type, w: img.w, h: img.h, s: img.bytes.length };
+      say('barMsg', 'Sending photo…');
+      const m = await TG.sendFile(dlg(cid), blob, await P.sealText(P.ctrlText(meta), L, 'cjk'));
+      IMG.set(cid + ':' + m.id, img.url);
+      put(cid, { id: m.id, out: true, date: m.date, kind: 'img', meta, fp: L.fp, msg: m, state: 'ready', src: img.url });
+      renderLog(); say('barMsg', '');
+    } catch (e) { say('barMsg', 'Photo not sent: ' + e.message, 'bad'); }
+  }
 }
 const styleOpts = () => Object.keys(P.STY).map(k => `<option value="${k}"${k === S.style ? ' selected' : ''}>${esc(P.STY[k].name)}</option>`).join('');
 function renderBar() {
@@ -358,11 +419,14 @@ function renderBar() {
   }
   if (document.getElementById('compose')) return;
   bar.innerHTML = `<div class="opts"><span>Messages are encrypted before they reach Telegram.</span><label class="row" style="gap:6px">Style <select id="style">${styleOpts()}</select></label></div>
-    <form class="compose" id="compose"><textarea id="text" rows="1" placeholder="Message" aria-label="Message"></textarea><button class="pri">Send</button></form><p class="msg" id="barMsg"></p>`;
+    <form class="compose" id="compose"><button type="button" id="attach" aria-label="Send a photo" title="Send a photo">📷</button><input type="file" id="pick" accept="image/*" multiple hidden><textarea id="text" rows="1" placeholder="Message, or paste a photo" aria-label="Message"></textarea><button class="pri">Send</button></form><p class="msg" id="barMsg"></p>`;
+  $('attach').onclick = () => $('pick').click();
+  $('pick').onchange = e => { sendPhotos([...e.target.files]); e.target.value = ''; };
   $('style').onchange = e => { S.style = e.target.value; store.set('pc.style', S.style); };
   const t = $('text');
   t.oninput = () => { t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 160) + 'px'; };
   t.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('compose').requestSubmit(); } };
+  t.onpaste = e => { const fs = [...(e.clipboardData || {}).files || []].filter(f => /^image\//.test(f.type)); if (fs.length) { e.preventDefault(); sendPhotos(fs); } };
   $('compose').onsubmit = e => { e.preventDefault(); send(); };
   t.focus();
 }
@@ -433,7 +497,7 @@ async function incoming(cid, m) {
   if (S.view[cid]) put(cid, it);
   const looking = S.open === cid && focused();
   if (S.open === cid) { renderHead(); renderLog(); if (!it || it.kind === 'sys') renderBar(); }
-  if (!looking && !m.out && it && (it.kind === 'text' || it.kind === 'plain')) { S.unread[cid] = (S.unread[cid] || 0) + 1; notify(cid, it); }
+  if (!looking && !m.out && it && (it.kind === 'text' || it.kind === 'plain' || it.kind === 'img')) { S.unread[cid] = (S.unread[cid] || 0) + 1; notify(cid, it); }
   renderList(); updateBadge();
 }
 
@@ -444,7 +508,7 @@ function updateBadge() { if (DESK) DESK.unread(totalUnread()); }
 function notify(cid, it) {
   if (!DESK || store.get('pc.notify') === 'off' || typeof Notification === 'undefined') return;
   const pre = isGroup(cid) && it.who ? who(it.who) + ': ' : '';
-  const body = pre + (it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text);
+  const body = pre + (it.kind === 'img' ? '🔒 🖼 Photo' : it.kind === 'text' ? (store.get('pc.notify') === 'name' ? '🔒 New encrypted message' : '🔒 ' + it.text) : it.text);
   const n = new Notification(nameOf(cid), { body: body.slice(0, 200), silent: false });
   n.onclick = () => { DESK.show(); if (S.open !== cid) openChat(cid); };
 }
@@ -493,7 +557,7 @@ function wireSettings() {
       const K = await P.keyshareOpen(found.bytes, pass);
       if (S.me && K.n === S.me.n) { $('getPass').value = ''; return say('getMsg', 'This device already has those keys.', 'ok'); }
       S.me = K; store.set('pc.me', P.b64(P.skBytes(K))); $('getPass').value = '';
-      S.selfDone.clear(); await importSelf(); await resyncAll(false);
+      S.selfDone.clear(); await importSelf(); await afterKeyChange(true);
       await renderSettings(); renderAll();
       say('getMsg', 'Done. This device now uses the same keys and reads your synced chats.', 'ok');
     } catch (e) { say('getMsg', e.message, 'bad'); }
@@ -507,7 +571,8 @@ function wireSettings() {
   let sure = false;
   $('regen').onclick = async () => {
     if (!sure) { sure = true; say('regenMsg', 'Existing encrypted chats keep working. Invites you sent but nobody accepted yet will stop working, and your other devices need the new keys. Press again to confirm.', 'bad'); return; }
-    sure = false; $('settings').close(); await makeKeys(); await resyncAll(true); await renderSettings(); $('settings').showModal(); say('regenMsg', 'New keys ready.', 'ok');
+    sure = false; $('settings').close(); await makeKeys(); await afterKeyChange(); await renderSettings(); $('settings').showModal();
+    say('regenMsg', 'New keys ready. Your encrypted groups got your new public key. The old key transfer was removed: press "Send keys to my other devices" again so they get the new keys.', 'ok');
   };
   $('logout').onclick = async () => { busy('Signing out…'); await TG.logout(); store.set('pc.session', null); location.reload(); };
   let wipeSure = false;
@@ -516,6 +581,17 @@ function wireSettings() {
     for (const k of ['pc.cfg', 'pc.me', 'pc.chats', 'pc.session', 'pc.style', 'pc.mode']) { try { ls.removeItem(k); ss.removeItem(k); } catch {} }
     location.reload();
   };
+}
+// After this device's keys change: drop stale key transfers, re-post chat secrets locked with the
+// new key, and tell each encrypted group the new public key so members resend the group key.
+async function afterKeyChange(gotFromOtherDevice) {
+  if (!gotFromOtherDevice && S.keyshares.length) { TG.selfDelete(S.keyshares).catch(() => {}); S.keyshares = []; S.keyshare = null; }
+  await resyncAll(!gotFromOtherDevice);
+  for (const [cid, c] of Object.entries(S.chats)) {
+    if (!isGroup(cid) || !c.links.length) continue;
+    if (c.members[S.myId] === S.me.n.toString(16)) continue;
+    try { const m = await sendRaw(cid, P.gjoinText(S.me, 'cjk')); put(cid, await process(cid, { ...m, from: S.myId })); } catch (e) { console.warn('re-announce failed', e); }
+  }
 }
 // Post any secrets that are not yet in Saved Messages (for example after a key transfer or new keys).
 async function resyncAll(force) {
@@ -580,6 +656,16 @@ $('setupForm').onsubmit = e => {
 $('loginForm').onsubmit = e => { e.preventDefault(); const v = $('loginIn').value.trim(); if (!v || !answer) return; say('loginMsg', ''); $('loginBtn').disabled = true; const a = answer; answer = null; a(v); };
 $('list').onclick = e => { const b = e.target.closest('.item'); if (b) openChat(b.dataset.id); };
 $('search').oninput = renderList;
+$('log').onclick = e => {
+  const b = e.target.closest('.loadimg');
+  if (b) { const it = (S.view[S.open] || new Map()).get(isNaN(b.dataset.id) ? b.dataset.id : Number(b.dataset.id)); if (it) { it.state = 'idle'; loadImg(S.open, it); } return; }
+  const im = e.target.closest('img.photo'); if (im) { $('viewImg').src = im.src; $('viewer').showModal(); }
+};
+$('viewer').onclick = () => $('viewer').close();
+const conv = document.querySelector('.conv');
+conv.addEventListener('dragover', e => { if (S.open && activeLink(S.open) && [...e.dataTransfer.items].some(i => i.kind === 'file')) { e.preventDefault(); conv.classList.add('drop'); } });
+conv.addEventListener('dragleave', e => { if (!conv.contains(e.relatedTarget)) conv.classList.remove('drop'); });
+conv.addEventListener('drop', e => { conv.classList.remove('drop'); const fs = [...e.dataTransfer.files].filter(f => /^image\//.test(f.type)); if (fs.length && S.open && activeLink(S.open)) { e.preventDefault(); sendPhotos(fs); } });
 // Coming back to the app: answer rotations that arrived while it was in the background.
 window.addEventListener('focus', () => { if (S.myId) { tick().catch(console.error); if (S.open) reprocessOpen().catch(console.error); } });
 wireSettings();

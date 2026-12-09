@@ -1,5 +1,11 @@
 # Group chat test: Alice (PC + phone), Bob and Carol on a fake Telegram server. Start, auto-join,
-# key handout, device sync, and a new key when Carol leaves. Needs: pip install playwright; Chrome.
+# key handout, photos (metadata removed), key reset, device sync, new key when Carol leaves.
+# Needs: pip install playwright pillow; Chrome.
+import tempfile
+from PIL import Image, ImageDraw
+TESTJPG=tempfile.mktemp(suffix='.jpg'); _im=Image.new('RGB',(3000,2000),(36,87,214)); _d=ImageDraw.Draw(_im)
+for _i in range(0,3000,200): _d.rectangle([_i,0,_i+100,2000],fill=(255,216,74))
+_ex=_im.getexif(); _ex[0x013B]='SECRET-ARTIST-TAG'; _ex[0x010F]='SECRET-CAMERA'; _im.save(TESTJPG,quality=90,exif=_ex)
 import http.server,threading,functools,json,time
 from playwright.sync_api import sync_playwright
 import os; ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -8,7 +14,7 @@ srv=http.server.ThreadingHTTPServer(('127.0.0.1',8771),h);threading.Thread(targe
 ACC={'alice':('100','Alice'),'bob':('200','Bob'),'carol':('300','Carol')}
 G='-500'; GMEM={'alice','bob','carol'}
 DIALOGS={'alice':[('200','Bob',False),(G,'Friends',True)],'bob':[('100','Alice',False),(G,'Friends',True)],'carol':[(G,'Friends',True)]}
-store={};gmsgs=[];seq={a:0 for a in ACC};gseq=[0];Q=[];DEV={}
+FILES={};NAMES=[];store={};gmsgs=[];seq={a:0 for a in ACC};gseq=[0];Q=[];DEV={}
 def aid(a): return ACC[a][0]
 def acc_of(i): return [a for a in ACC if aid(a)==i][0]
 def view(m,acc): return {**m,'out':m['from']==aid(acc),'fromName':ACC[acc_of(m['from'])][1]}
@@ -21,10 +27,15 @@ def server(dev,req):
         return json.dumps(store.get((acc,r['peer']),[]))
     if op=='delete':
         L=store.get((acc,me),[]);ids=set(r['ids']);L[:]=[m for m in L if m['id'] not in ids];return 'ok'
+    if op=='download':
+        return json.dumps({'b64':FILES[(r['peer'],r['id'],acc)]})
     if op=='send':
         peer=r['peer'];date=r['date']//1000
         if peer==G:
             gseq[0]+=1;m={'id':gseq[0],'text':r['text'],'media':False,'date':date,'from':me};gmsgs.append(m)
+            if r.get('file'):
+                for a in ACC: FILES[(G,m['id'],a)]=r['file']
+                NAMES.append(r.get('name'))
             for d,(pg,a) in DEV.items():
                 if d!=dev: Q.append((d,G,view(m,a)))
             return json.dumps(view(m,acc))
@@ -48,6 +59,8 @@ window.PC_TRANSPORT={
  async participants(d){return call({op:'participants',peer:d.id})},
  async history(d){return call({op:'history',peer:d.id})},
  async send(d,text){return call({op:'send',peer:d.id,text,date:Date.now()})},
+ async sendFile(d,bytes,caption){let b='';for(let i=0;i<bytes.length;i+=8192)b+=String.fromCharCode(...bytes.subarray(i,i+8192));return call({op:'send',peer:d.id,text:caption,date:Date.now(),file:btoa(b),name:PC.fileName()})},
+ async download(d,m){const r=await call({op:'download',peer:d.id,id:m.id});return Uint8Array.from(atob(r.b64),c=>c.charCodeAt(0))},
  async selfHistory(){return call({op:'history',peer:ME[0]})},
  async selfSend(text){return call({op:'send',peer:ME[0],text,date:Date.now()})},
  async selfDelete(ids){await call({op:'delete',ids})},
@@ -93,6 +106,20 @@ with sync_playwright() as p:
         t=pg.inner_text('#log');log('5.',nm,'reads all:',all(x in t for x in ['hi all from Alice','Bob here','Carol says hey']))
     log('   Bob view:',lines(B)[:400])
     log('   group stored in Telegram:',[m['text'][:16] for m in gmsgs][-3:])
+    # photo
+    A1.set_input_files('#pick',TESTJPG);pump(6)
+    for nm,pg in [('B',B),('C',C)]:
+        pg.wait_for_selector('img.photo',timeout=15000)
+        info=pg.evaluate('''async()=>{const im=[...document.querySelectorAll('img.photo')].pop();const b=new Uint8Array(await (await fetch(im.src)).arrayBuffer());const t=new TextDecoder('latin1').decode(b);return {w:im.naturalWidth,h:im.naturalHeight,bytes:b.length,tag:t.includes('SECRET-ARTIST-TAG')||t.includes('SECRET-CAMERA')}}''')
+        log('P.',nm,'sees photo',info)
+    stored=[FILES[k] for k in FILES][-1]
+    import base64;raw=base64.b64decode(stored);log('   file on Telegram: name',NAMES[-1],'| starts with JPEG marker:',raw[12:15]==b'\xff\xd8\xff' or raw[:3]==b'\xff\xd8\xff','| caption:',gmsgs[-1]['text'][:20])
+    # Bob resets keys, Alice rotates group key: Bob must still read
+    B.click('#openSettings');B.click('#regen');B.click('#regen');B.wait_for_selector('#settings[open]',timeout=90000);B.wait_for_timeout(500);log('K. Bob reset:',B.inner_text('#regenMsg')[:90]);B.click('#closeSettings');pump(6)
+    A1.click('#relink');pump(6)
+    A1.fill('#text','after Bob changed keys');A1.press('#text','Enter');pump()
+    log('   Bob reads after his key reset + new group key:','after Bob changed keys' in B.inner_text('#log'))
+    log('   Alice sees:',[x for x in A1.inner_text('#log').split('\n') if 'updated their keys' in x][:1])
     # Alice's phone via key transfer
     A1.click('#openSettings');A1.fill('#sharePass','correct horse battery');A1.click('#shareKeys');A1.wait_for_timeout(1500);A1.click('#closeSettings')
     A2=open_dev('A2','alice');A2.wait_for_selector('#vKeys:not([hidden])',timeout=30000);A2.fill('#keysPass','correct horse battery');A2.click('#keysForm button.pri');A2.wait_for_selector('#vApp:not([hidden])',timeout=30000)
@@ -108,7 +135,7 @@ with sync_playwright() as p:
     log('   Carol (removed) reads it:','secret plans without Carol' in C.inner_text('#log'),'| last line Carol sees:',C.inner_text('#log').split('\n')[-2][:60])
     rot=[m for m in gmsgs if m['from']=='200'][-2:]
     log('   rotations sent:',sum(1 for m in gmsgs if m['text'].startswith('🔐'))-3,'key messages total in group:',sum(1 for m in gmsgs if m['text'].startswith('🔐')))
-    A1.screenshot(path='/tmp/sg_alice.png');B.screenshot(path='/tmp/sg_bob.png')
+    B.evaluate("document.querySelector('img.photo').scrollIntoView()");B.screenshot(path='/tmp/sg_bob.png')
     log('errors:',[e for e in errs if '404' not in e][:8])
     b.close()
 srv.shutdown()

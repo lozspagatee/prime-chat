@@ -77,6 +77,16 @@ Group keys are handed out locked with each member's long-term key, so groups hav
 secrecy than one-to-one chats (someone who later stole a member's key could open old group keys
 still in the history). Best for small groups, up to around 30 people.
 
+## Photos
+
+Press 📷 next to the message box, paste a photo, or drag one into the chat. Prime Chat redraws it
+first, which removes hidden metadata such as GPS location and camera details and limits it to
+2560 px. It is then encrypted with its own random key (AES-256-GCM) and sent as a plain file with a
+random name and no extension. The photo's key travels in the file's caption, sealed with the chat
+secret. Telegram, and anyone without Prime Chat, only sees a meaningless file. Photos under 5 MB
+load by themselves; tap one to see it full size. When a chat secret expires, its photos can't be
+opened anymore either.
+
 ## Several devices (PC and phone)
 
 1. On the device that already works, open **Settings → Add another device of yours**, choose a
@@ -121,6 +131,7 @@ still show, marked "not encrypted".
 | Messages | Each byte is shifted by its own amount from a SHA-256 keystream of (secret, random 6-byte message number, counter), plus a 3-byte tamper check. |
 | Rotation | Diffie-Hellman with fresh private numbers over the ffdhe2048 safe prime, sent inside sealed messages; old secrets deleted after the chosen lifetime. |
 | Devices | Chat secrets are posted to your Saved Messages, RSA-locked with your own public key. Your keys move between devices locked with a passphrase (PBKDF2, 600,000 rounds, AES-GCM). |
+| Photos | Redrawn (metadata removed), AES-256-GCM with a fresh key per photo, uploaded as an extensionless file; the key rides in a sealed caption. |
 | Output | The bytes are written in one of 12 alphabets: everything mixed, enchanting table, kana, Korean, Chinese, hieroglyphs, cuneiform, emoji, Braille, runes, symbols or ASCII. Pick it next to the message box. The receiving side works out the alphabet on its own. |
 
 Both sides hold the same secret, so you can read your own sent messages from history too.

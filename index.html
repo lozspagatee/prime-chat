@@ -74,6 +74,15 @@ select{min-height:44px;width:auto;padding:0 10px}
 .banner{background:var(--y);color:var(--yk);border-radius:12px;padding:12px 14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
 .banner button{background:var(--yk);color:var(--y);border:0}
 .compose{display:flex;gap:8px;align-items:flex-end}
+.compose #attach{padding:0 12px;font-size:20px}
+.pic{padding:6px}
+.pic{width:fit-content}
+.photo{display:block;width:min(300px,62vw);height:auto;border-radius:10px;cursor:zoom-in;background:var(--card)}
+.photo.wait{width:240px;max-width:100%;display:grid;place-items:center;color:var(--mute);font-size:13px;cursor:default}
+.loadimg{min-height:44px;margin:2px}
+.conv.drop{outline:3px dashed var(--a);outline-offset:-8px}
+#viewer{background:transparent;width:auto;max-width:96vw;padding:0}
+#viewer img{display:block;max-width:96vw;max-height:92vh;border-radius:12px}
 .compose textarea{min-height:44px;max-height:160px;resize:none;padding:10px 12px}
 .opts{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;font-size:13px;color:var(--mute)}
 @media(max-width:760px){
@@ -148,6 +157,8 @@ dialog h3{margin:18px 0 6px;font-size:16px}
     <div class="bar" id="bar" hidden></div>
   </section>
 </div>
+
+<dialog id="viewer" aria-label="Photo"><img id="viewImg" alt="Photo, full size"></dialog>
 
 <div class="busy" id="busy" hidden><div id="busyText">Working…</div></div>
 

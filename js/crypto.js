@@ -186,5 +186,20 @@ function gkeyTexts(members, secret, st, perMsg = 20) {
   return out;
 }
 
-g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P, gjoinText, gkeyTexts };
+// ---- files and photos: a fresh random key per file, AES-256-GCM (built into the browser) ----
+// The file on Telegram is iv (12 bytes) + ciphertext; its key travels inside a sealed message.
+async function encryptFile(bytes) {
+  const key = rnd(32), iv = rnd(12);
+  const k = await g.crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await g.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, bytes));
+  return { key, blob: cat(iv, ct) };
+}
+async function decryptFile(blob, key) {
+  const k = await g.crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
+  try { return new Uint8Array(await g.crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.slice(0, 12) }, k, blob.slice(12))); }
+  catch { throw new Error('The file was changed or does not match its key.'); }
+}
+const fileName = () => [...rnd(6)].map(v => v.toString(16).padStart(2, '0')).join('');
+
+g.PC = { rnd, b64, unb64, toBig, toBytes, blen, bitlen, makeKeys, keysFromBytes, skBytes, fpKey, rsaEnc, rsaDec, STY, KEYS, PAT, encodeAs, decodeAny, makeLink, seal, unseal, sealText, inviteText, acceptText, parseWire, INVITE_LINE, dhStart, dhFinish, ctrlText, ctrlParse, syncText, syncOpen, keyshareText, keyshareOpen, isPrime, DH_P, gjoinText, gkeyTexts, encryptFile, decryptFile, fileName };
 })(typeof window !== 'undefined' ? window : globalThis);
