@@ -100,8 +100,8 @@ async function unseal(b, links) {
 }
 
 // ---- Telegram wire protocol ----
-const INVITE_LINE = '🔐 Prime Chat invite. Open Prime Chat to accept.';
-const inviteText = (me, st) => INVITE_LINE + '\n' + encodeAs(toBytes(me.n, me.k), st, [2, 4]);
+const INVITE_LINE = '🔐';
+const inviteText = (me, st) => INVITE_LINE + ' ' + encodeAs(toBytes(me.n, me.k), st, [2, 4]);
 function acceptText(me, theirN, secret, st) {
   return encodeAs(cat([me.k >> 8, me.k & 255], toBytes(me.n, me.k), rsaEnc(secret, theirN)), st, [2, 5]);
 }
@@ -109,7 +109,7 @@ const sealText = async (text, L, st) => encodeAs(await seal(text, L), st);
 // Classify any Telegram message text. Returns null for ordinary unencrypted text.
 function parseWire(text) {
   if (!text) return null;
-  const line = text.trim().split('\n').pop();
+  const line = text.trim().split('\n').pop().replace(/^🔐\s*/u, '');
   let d; try { d = decodeAny(line); } catch { return null; }
   if (d.kind === 'msg') return d.bytes.length >= 10 ? { type: 'msg', bytes: d.bytes, st: d.st } : null;
   if (d.kind === 'invite') { const n = toBig(d.bytes); return bitlen(n) >= 1000 ? { type: 'invite', n, st: d.st } : null; }

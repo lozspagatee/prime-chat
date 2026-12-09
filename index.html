@@ -162,6 +162,11 @@ dialog h3{margin:18px 0 6px;font-size:16px}
   <input id="sharePass" type="password" autocomplete="new-password" placeholder="Passphrase, at least 10 characters" aria-label="Passphrase for key transfer">
   <div class="row" style="margin-top:8px"><button id="shareKeys">Send keys to my other devices</button><button id="dropShare">Remove key transfer</button></div>
   <p class="msg" id="shareMsg"></p>
+  <h3>Get keys from my other device</h3>
+  <p class="hint">Replaces this device's keys with the ones you sent from another device, then reads your chats from Saved Messages. First press "Send keys to my other devices" on that device.</p>
+  <input id="getPass" type="password" autocomplete="off" placeholder="Passphrase you chose on the other device" aria-label="Passphrase from your other device">
+  <div class="row" style="margin-top:8px"><button id="getKeys">Get keys</button></div>
+  <p class="msg" id="getMsg" aria-live="polite"></p>
   <h3>On this device</h3>
   <div class="row" role="radiogroup" aria-label="Storage on this device">
     <label class="row" style="gap:6px;min-height:44px"><input type="radio" name="mode" value="remember" style="width:18px;height:18px"> Remember me</label>

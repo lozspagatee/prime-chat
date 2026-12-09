@@ -9,7 +9,7 @@ for(const st of Object.keys(P.STY)){
   const LA=await P.makeLink(s2), LB=await P.makeLink(s);
   for(const t of ['hi','héllo 🌍 你好']){const ct=await P.sealText(t,LB,st);const pm=P.parseWire(ct);const r=pm&&await P.unseal(pm.bytes,[LA]);chk(r&&r.text===t,'msg '+st);
     const own=await P.unseal(pm.bytes,[LB]);chk(own&&own.text===t,'own '+st)}
-  console.log(st, 'invite', [...inv.split('\n')[1]].length, 'accept', [...acc].length, 'telegram len', acc.length);
+  console.log(st, 'invite', [...inv.replace(/^🔐 /u,'')].length, 'accept', [...acc].length, 'telegram len', acc.length);
 }
 // plain texts must stay plain
 for(const t of ['ok','hello there','lol!!!','12345','👍','https://t.me/x', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa']) chk(P.parseWire(t)===null||P.parseWire(t).type==='msg','plain '+t);

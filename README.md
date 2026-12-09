@@ -57,8 +57,7 @@ There is also a Windows app with a tray icon, background receiving and notificat
 ## Start an encrypted chat
 
 1. Pick a contact and press **Start encrypted chat**. This posts an invite message into
-   your normal Telegram chat with them, starting with
-   "🔐 Prime Chat invite. Open Prime Chat to accept."
+   your normal Telegram chat with them: a 🔐 followed by your public key in the chosen style.
 2. Your friend opens the same chat in their Prime Chat and presses **Accept**.
 3. Both sides now share a secret (its fingerprint shows in the chat header, so you can
    compare it on a call if you like). Just type: everything is encrypted automatically.
@@ -72,7 +71,8 @@ There is also a Windows app with a tray icon, background receiving and notificat
 3. From then on every chat secret, including new ones from key rotation, is copied to your Saved
    Messages locked with your own key, so every device reads every chat. Telegram only sees gibberish.
 
-"Remove key transfer" in Settings deletes the locked keys from Saved Messages once all your devices are set up.
+If a device already made its own keys, use **Settings → Get keys from my other device** with the
+same passphrase. "Remove key transfer" in Settings deletes the locked keys from Saved Messages once all your devices are set up.
 
 ## Keys that don't last forever
 

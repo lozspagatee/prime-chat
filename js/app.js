@@ -385,6 +385,22 @@ function wireSettings() {
       say('shareMsg', 'Done. Open Prime Chat on the other device, sign in and enter the passphrase. The locked keys stay in Saved Messages until you remove them, so devices set to "forget" can get them back.', 'ok');
     } catch (e) { say('shareMsg', e.message, 'bad'); }
   };
+  $('getKeys').onclick = async () => {
+    const pass = $('getPass').value; if (!pass) return say('getMsg', 'Type the passphrase first.', 'bad');
+    say('getMsg', 'Looking in Saved Messages…');
+    try {
+      let found = null;
+      for (const m of await TG.selfHistory()) { const w = P.parseWire(m.text); if (w && w.type === 'keyshare') found = { id: m.id, bytes: w.bytes }; }
+      if (!found) return say('getMsg', 'No key transfer found. On your other device, use "Send keys to my other devices" first.', 'bad');
+      say('getMsg', 'Unlocking…');
+      const K = await P.keyshareOpen(found.bytes, pass);
+      if (S.me && K.n === S.me.n) { $('getPass').value = ''; return say('getMsg', 'This device already has those keys.', 'ok'); }
+      S.me = K; store.set('pc.me', P.b64(P.skBytes(K))); $('getPass').value = '';
+      S.selfDone.clear(); await importSelf(); await resyncAll(false);
+      await renderSettings(); renderAll();
+      say('getMsg', 'Done. This device now uses the same keys and reads your synced chats.', 'ok');
+    } catch (e) { say('getMsg', e.message, 'bad'); }
+  };
   $('dropShare').onclick = async () => {
     if (!S.keyshares.length) return say('shareMsg', 'There is no key transfer in your Saved Messages.', 'ok');
     try { await TG.selfDelete(S.keyshares); S.keyshares = []; S.keyshare = null; say('shareMsg', 'Removed the key transfer from Saved Messages.', 'ok'); } catch (e) { say('shareMsg', e.message, 'bad'); }
